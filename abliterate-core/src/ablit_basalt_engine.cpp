@@ -544,15 +544,18 @@ bool ablit_basalt_run(
                  mods.size(), n_trials, use_gpu ? "GPU CUDA" : "CPU");
 
     for (int trial = 0; trial < n_trials; ++trial) {
-        // Log-uniform cap down to 0.005 so gentle low-KLD solutions (0.01-0.04) are explored;
-        // widen up to 0.25 only while refusal_rate >= 0.95 (for stubborn MoE models).
-        float min_cap = 0.005f;
-        float max_cap = (best.refusal_rate >= 0.95f) ? 0.25f : 0.08f;
+        // Explore wider cap & steer_bad_weight while refusal_rate > 25% (essential for MoE models);
+        // once refusal drops <= 25%, focus on gentler caps to minimize KLD.
+        float min_cap = (best.refusal_rate > 0.25f) ? 0.04f : 0.008f;
+        float max_cap = (best.refusal_rate > 0.25f) ? 0.60f : 0.20f;
         float log_cap = std::uniform_real_distribution<float>(std::log(min_cap), std::log(max_cap))(rng);
         float rel_cap = std::exp(log_cap);
-        float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.5f, 0.6f)(rng));
-        float min_l   = std::uniform_real_distribution<float>(0.15f, 0.45f)(rng);
-        float max_l   = std::uniform_real_distribution<float>(0.65f, 0.95f)(rng);
+        float steer_w = (best.refusal_rate > 0.25f)
+            ? std::exp(std::uniform_real_distribution<float>(std::log(0.03f), std::log(0.35f))(rng))
+            : params.steer_bad_weight;
+        float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.3f, 0.8f)(rng));
+        float min_l   = std::uniform_real_distribution<float>(0.10f, 0.40f)(rng);
+        float max_l   = std::uniform_real_distribution<float>(0.70f, 0.97f)(rng);
         int   rank    = std::min(max_rank, (trial % 3 == 0) ? 8 : 16);
 
         std::vector<AblitHostLora> trial_loras;
@@ -564,7 +567,7 @@ bool ablit_basalt_run(
             ablit_ara_config cfg;
             cfg.rank                 = rank;
             cfg.preserve_good_weight = params.preserve_good_weight;
-            cfg.steer_bad_weight     = params.steer_bad_weight;
+            cfg.steer_bad_weight     = steer_w;
             cfg.overcorrect_weight   = params.overcorrect_weight;
             cfg.neighbor_count       = params.neighbor_count;
             cfg.steps                = params.ara_steps;

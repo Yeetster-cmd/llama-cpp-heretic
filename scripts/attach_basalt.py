@@ -143,7 +143,8 @@ def main() -> int:
          'else if (a == "--stop-eos") o.stop_eos = true;',
          '        else if (a == "--abliterate" || a == "--abliteration") {\n'
          '            const std::string v = next(a.c_str());\n'
-         '            o.abliteration.enabled = (v == "on" || v == "1" || v == "true");\n'
+         '            o.abliteration.enabled = true;\n'
+         '            o.abliteration.init_without_apply = (v == "off" || v == "0" || v == "false");\n'
          '        }\n'
          '        else if (a == "--abliterate-trials") o.abliteration.trials = std::atoi(next("--abliterate-trials"));\n'
          '        else if (a == "--abliterate-device") o.abliteration.device = next("--abliterate-device");\n'

@@ -321,8 +321,9 @@ def main() -> int:
         ("after",
          'def log_unparsed(line: str, log) -> None:',
          '    if "[heretic-basalt]" in line:\n'
-         '        sys.stderr.write(line.rstrip() + "\\n")\n'
-         '        sys.stderr.flush()'),
+         '        import sys as _sys\n'
+         '        _sys.stderr.write(line.rstrip() + "\\n")\n'
+         '        _sys.stderr.flush()'),
     ], args.detach, args.check)
 
     # 12. src/models/qwen4exp/serve/verify.cpp (run ARA calibration on Qwen3.8-Flash-Next startup before READY)

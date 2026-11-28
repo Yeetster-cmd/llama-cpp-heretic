@@ -209,6 +209,10 @@ void AblitRuntime::init(int device_id) {
     initialized_ = true;
 }
 
+void AblitRuntime::restore_device() const {
+    if (initialized_) cudaSetDevice(device_id_);
+}
+
 void AblitRuntime::clear_loras() {
     for (auto& l : loras_) {
         if (l.d_A) cudaFree(l.d_A);

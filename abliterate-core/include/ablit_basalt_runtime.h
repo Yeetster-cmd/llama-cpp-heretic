@@ -48,6 +48,7 @@ public:
 
     // Initialize runtime on a specific CUDA device (default: current device)
     void init(int device_id = -1);
+    void restore_device() const;
     void clear_loras();
 
     // Upload a full set of host LoRAs to GPU

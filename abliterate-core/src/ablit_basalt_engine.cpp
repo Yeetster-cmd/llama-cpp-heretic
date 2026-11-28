@@ -831,6 +831,7 @@ bool ablit_basalt_run(
     rt.upload_loras(best.loras, final_scale);
     rt.set_default_scale(best.scale * params.scale);
     AblitRuntime::save_lora_bin(cache_path, best.loras, best.scale, model_path);
+    rt.restore_device();
 
     auto sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
     std::printf("[heretic-basalt] Done in %.1fs: refusal %.1f%% -> %.1f%%, KLD=%.4f (session floor %.5f) -> saved %s\n",

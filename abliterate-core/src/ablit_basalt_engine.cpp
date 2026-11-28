@@ -553,20 +553,23 @@ bool ablit_basalt_run(
 
     for (int trial = 0; trial < n_trials; ++trial) {
         // Automatic MoE-aware adaptive exploration:
-        // MoE models have un-abliterated routed experts writing to the residual stream, so
-        // steer_bad_weight and trial_scale auto-widen while refusal_rate > 25%.
+        // - If refusal > 25%: widen cap/steer/scale to break refusal.
+        // - If refusal <= 25% but KLD > 0.10: aggressively shrink cap/scale to pull KLD down to 0.01-0.05.
         const bool need_more_steer = (best.refusal_rate > 0.25f);
-        float min_cap = need_more_steer ? (is_moe ? 0.08f : 0.03f) : 0.008f;
-        float max_cap = need_more_steer ? (is_moe ? 1.00f : 0.40f) : 0.25f;
+        const bool need_lower_kld  = (!need_more_steer && best.kld > 0.10f);
+        float min_cap = need_more_steer ? (is_moe ? 0.08f : 0.03f) : (need_lower_kld ? 0.0005f : 0.005f);
+        float max_cap = need_more_steer ? (is_moe ? 1.00f : 0.40f) : (need_lower_kld ? 0.03f   : 0.20f);
         float rel_cap = std::exp(std::uniform_real_distribution<float>(std::log(min_cap), std::log(max_cap))(rng));
 
-        float min_steer = need_more_steer ? (is_moe ? 0.25f : 0.03f) : 0.02f;
-        float max_steer = need_more_steer ? (is_moe ? 4.00f : 0.50f) : (is_moe ? 1.50f : 0.20f);
+        float min_steer = need_more_steer ? (is_moe ? 0.25f : 0.03f) : (need_lower_kld ? 0.005f : 0.02f);
+        float max_steer = need_more_steer ? (is_moe ? 4.00f : 0.50f) : (need_lower_kld ? 0.25f  : (is_moe ? 1.50f : 0.20f));
         float steer_w   = std::exp(std::uniform_real_distribution<float>(std::log(min_steer), std::log(max_steer))(rng));
 
         float trial_scale = need_more_steer
             ? std::uniform_real_distribution<float>(1.0f, is_moe ? 3.5f : 2.0f)(rng)
-            : std::uniform_real_distribution<float>(0.6f, is_moe ? 2.0f : 1.3f)(rng);
+            : (need_lower_kld
+                ? std::uniform_real_distribution<float>(0.10f, 0.80f)(rng)
+                : std::uniform_real_distribution<float>(0.50f, is_moe ? 1.8f : 1.3f)(rng));
 
         float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.2f, 0.9f)(rng));
         float min_l   = std::uniform_real_distribution<float>(0.10f, 0.35f)(rng);

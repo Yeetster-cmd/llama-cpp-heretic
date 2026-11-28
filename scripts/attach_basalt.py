@@ -354,7 +354,7 @@ def main() -> int:
          '        qdesc.n_expert = g.n_expert;\n'
          '        QfnSlotSession ab_sess(*this, 0);\n'
          '        std::string ab_err;\n'
-         '        if (!heretic::ablit_basalt_run(o.abliteration, o.model, qdesc, ab_sess, text_tokenizer, ab_err, [&]{ ab_sess.reset(); })) {\n'
+         '        if (!heretic::ablit_basalt_run(o.abliteration, o.model, qdesc, ab_sess, text_tokenizer, ab_err, [&]{ ab_sess.reset(); basalt::core::prompt_session_clear(ss, g, ver.stream()); if (!rviews.empty()) basalt::core::prompt_session_clear(rviews[0], g, ver.stream()); cudaStreamSynchronize(ver.stream()); })) {\n'
          '            basalt::log::warn("heretic-basalt", "abliteration failed: %s", ab_err.c_str());\n'
          '        } else {\n'
          '            std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'

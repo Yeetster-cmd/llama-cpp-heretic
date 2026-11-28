@@ -35,6 +35,9 @@ ablit_ara_result ablit_compute_lora_ara(
 // Returns true if CUDA/cuBLAS ARA backend is compiled in and a CUDA device is available.
 bool ablit_cuda_available();
 
+// GPU cuBLAS Y [n, d_out] = X [n, d_in] @ W^T [d_in, d_out] (returns false on fallback to CPU)
+bool ablit_matmul_ABT_cuda(const float * X, const float * W, float * Y, int n, int64_t d_out, int64_t d_in);
+
 // Direct CUDA/cuBLAS ARA optimizer (called automatically by ablit_compute_lora_ara when cfg.use_gpu=true).
 bool ablit_compute_lora_ara_cuda(
     const float * X_good, int n_good,

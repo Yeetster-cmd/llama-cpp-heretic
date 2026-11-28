@@ -243,6 +243,7 @@ ablit_ara_result ablit_compute_lora_ara(
 
 #ifndef ABLIT_USE_CUDA
 bool ablit_cuda_available() { return false; }
+bool ablit_matmul_ABT_cuda(const float *, const float *, float *, int, int64_t, int64_t) { return false; }
 bool ablit_compute_lora_ara_cuda(
         const float *, int, const float *, const float *, int, const float *,
         int64_t, int64_t, const ablit_ara_config &,

@@ -95,8 +95,12 @@ static bool dequantize_tensor_from_gguf(
 static void compute_base_outputs(
         const float * X, int n,
         const float * W, int64_t d_out, int64_t d_in,
+        bool use_gpu,
         std::vector<float> & out_Y) {
     out_Y.resize((size_t) n * (size_t) d_out);
+    if (use_gpu && ablit_matmul_ABT_cuda(X, W, out_Y.data(), n, d_out, d_in)) {
+        return;
+    }
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < n; ++i) {
         const float * xrow = X + (size_t) i * (size_t) d_in;
@@ -490,8 +494,8 @@ bool ablit_ensure_lora_gguf(
         double w_sq = 0.0;
         for (float v : W_scratch) w_sq += (double) v * (double) v;
         m.w_norm = std::sqrt(w_sq);
-        compute_base_outputs(m.X_good, m.n_good, W_scratch.data(), m.d_out, m.d_in, m.Y_good);
-        compute_base_outputs(m.X_bad,  m.n_bad,  W_scratch.data(), m.d_out, m.d_in, m.Y_bad);
+        compute_base_outputs(m.X_good, m.n_good, W_scratch.data(), m.d_out, m.d_in, use_gpu, m.Y_good);
+        compute_base_outputs(m.X_bad,  m.n_bad,  W_scratch.data(), m.d_out, m.d_in, use_gpu, m.Y_bad);
         modules.push_back(std::move(m));
     };
 

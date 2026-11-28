@@ -125,6 +125,33 @@ bool ablit_cuda_available() {
     return (cudaGetDeviceCount(&count) == cudaSuccess && count > 0);
 }
 
+bool ablit_matmul_ABT_cuda(const float * X, const float * W, float * Y, int n, int64_t d_out, int64_t d_in) {
+    if (!ablit_cuda_available() || n <= 0 || d_out <= 0 || d_in <= 0) return false;
+    int prev_dev = 0;
+    cudaGetDevice(&prev_dev);
+    const int dev = pick_freest_cuda_device();
+    if (dev < 0) return false;
+    cudaSetDevice(dev);
+
+    cublas_scoped cb;
+    if (!cb.handle) { cudaSetDevice(prev_dev); return false; }
+
+    cuda_buf d_X, d_W, d_Y;
+    if (!d_X.alloc((size_t) n * d_in) || !d_W.alloc((size_t) d_out * d_in) || !d_Y.alloc((size_t) n * d_out)) {
+        cudaSetDevice(prev_dev);
+        return false;
+    }
+    cudaMemcpy(d_X.ptr, X, (size_t) n * d_in * sizeof(float), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_W.ptr, W, (size_t) d_out * d_in * sizeof(float), cudaMemcpyHostToDevice);
+    const float one = 1.0f, zero = 0.0f;
+    cublasSgemm(cb.handle, CUBLAS_OP_T, CUBLAS_OP_N, (int) d_out, n, (int) d_in,
+                &one, d_W.ptr, (int) d_in, d_X.ptr, (int) d_in, &zero, d_Y.ptr, (int) d_out);
+    cudaMemcpy(Y, d_Y.ptr, (size_t) n * d_out * sizeof(float), cudaMemcpyDeviceToHost);
+    cudaDeviceSynchronize();
+    cudaSetDevice(prev_dev);
+    return true;
+}
+
 bool ablit_compute_lora_ara_cuda(
         const float * X_good, int n_good,
         const float * Y_good,

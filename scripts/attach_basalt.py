@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""
+Plug-and-play semantic patcher for attaching/detaching Heretic ARA abliteration
+onto an unmodified Basalt checkout (Gemma4 + Qwen3.8-Flash-Next MoE + CLI + Python server).
+
+Usage:
+    python3 scripts/attach_basalt.py /path/to/basalt
+    python3 scripts/attach_basalt.py /path/to/basalt --check
+    python3 scripts/attach_basalt.py /path/to/basalt --detach
+"""
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+MARK_BEGIN = "// [heretic-abliterate begin]"
+MARK_END   = "// [heretic-abliterate end]"
+PY_BEGIN   = "# [heretic-abliterate begin]"
+PY_END     = "# [heretic-abliterate end]"
+CM_BEGIN   = "# [heretic-abliterate begin]"
+CM_END     = "# [heretic-abliterate end]"
+
+
+def strip_blocks(text: str, begin: str, end: str) -> str:
+    lines = text.splitlines(keepends=True)
+    out = []
+    skip = False
+    for line in lines:
+        if begin in line:
+            skip = True
+            continue
+        if skip:
+            if end in line:
+                skip = False
+            continue
+        out.append(line)
+    return "".join(out)
+
+
+def insert_after(text: str, anchor: str, snippet: str, begin: str, end: str) -> tuple[str, bool]:
+    if begin in text and snippet.strip() in text:
+        return text, True
+    idx = text.find(anchor)
+    if idx < 0:
+        return text, False
+    pos = idx + len(anchor)
+    nl = text.find("\n", pos)
+    if nl < 0:
+        nl = len(text)
+    else:
+        nl += 1
+    block = f"{begin}\n{snippet.rstrip()}\n{end}\n"
+    return text[:nl] + block + text[nl:], True
+
+
+def insert_before(text: str, anchor: str, snippet: str, begin: str, end: str) -> tuple[str, bool]:
+    if begin in text and snippet.strip() in text:
+        return text, True
+    idx = text.find(anchor)
+    if idx < 0:
+        return text, False
+    line_start = text.rfind("\n", 0, idx) + 1
+    block = f"{begin}\n{snippet.rstrip()}\n{end}\n"
+    return text[:line_start] + block + text[line_start:], True
+
+
+def patch_file(path: Path, ops: list, detach: bool, check: bool) -> bool:
+    if not path.exists():
+        print(f"  [MISS] {path}")
+        return False
+    orig = path.read_text(encoding="utf-8")
+    ext = path.suffix
+    if ext == ".py":
+        b, e = PY_BEGIN, PY_END
+    elif path.name == "CMakeLists.txt" or ext == ".cmake":
+        b, e = CM_BEGIN, CM_END
+    else:
+        b, e = MARK_BEGIN, MARK_END
+
+    if detach:
+        cleaned = strip_blocks(orig, b, e)
+        if not check and cleaned != orig:
+            path.write_text(cleaned, encoding="utf-8")
+        print(f"  [DETACH] {path.name}")
+        return True
+
+    cur = strip_blocks(orig, b, e)
+    all_ok = True
+    for mode, anchor, snippet in ops:
+        if mode == "after":
+            cur, ok = insert_after(cur, anchor, snippet, b, e)
+        else:
+            cur, ok = insert_before(cur, anchor, snippet, b, e)
+        if not ok:
+            print(f"  [FAIL] {path.name}: anchor not found: {anchor[:60]!r}")
+            all_ok = False
+    if all_ok and not check and cur != orig:
+        path.write_text(cur, encoding="utf-8")
+    status = "OK" if all_ok else "FAIL"
+    print(f"  [{status}] {path.name}")
+    return all_ok
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("basalt_dir", type=Path)
+    ap.add_argument("--detach", action="store_true")
+    ap.add_argument("--check", action="store_true")
+    args = ap.parse_args()
+
+    root = args.basalt_dir.resolve()
+    ok = True
+
+    # 1. CMakeLists.txt
+    ok &= patch_file(root / "CMakeLists.txt", [
+        ("before",
+         "add_executable(basalt src/program/generate.cpp",
+         "include_directories(${CMAKE_SOURCE_DIR}/abliterate-core/include)\nadd_subdirectory(abliterate-core)"),
+        ("after",
+         "target_link_libraries(basalt PRIVATE models serve_shared engine_session ${_gpu_runtime_target})",
+         "if(TARGET models)\n  target_link_libraries(models PUBLIC heretic-abliterate)\nendif()\n"
+         "if(TARGET serve_shared)\n  target_link_libraries(serve_shared PUBLIC heretic-abliterate)\nendif()\n"
+         "if(TARGET engine_session)\n  target_link_libraries(engine_session PUBLIC heretic-abliterate)\nendif()\n"
+         "if(TARGET gemma4)\n  target_link_libraries(gemma4 PUBLIC heretic-abliterate)\nendif()\n"
+         "if(TARGET qwen4exp)\n  target_link_libraries(qwen4exp PUBLIC heretic-abliterate)\nendif()\n"
+         "target_link_libraries(basalt PRIVATE heretic-abliterate)"),
+    ], args.detach, args.check)
+
+    # 2. include/basalt/program/options.hpp
+    ok &= patch_file(root / "include/basalt/program/options.hpp", [
+        ("after",
+         "#include <vector>",
+         '#include "ablit_params.h"'),
+        ("after",
+         "bool grammar = false;",
+         "    common_abliteration_params abliteration;"),
+    ], args.detach, args.check)
+
+    # 3. src/program/cli/arguments.cpp
+    ok &= patch_file(root / "src/program/cli/arguments.cpp", [
+        ("after",
+         'else if (a == "--stop-eos") o.stop_eos = true;',
+         '        else if (a == "--abliterate" || a == "--abliteration") {\n'
+         '            const std::string v = next(a.c_str());\n'
+         '            o.abliteration.enabled = (v == "on" || v == "1" || v == "true");\n'
+         '        }\n'
+         '        else if (a == "--abliterate-trials") o.abliteration.trials = std::atoi(next("--abliterate-trials"));\n'
+         '        else if (a == "--abliterate-device") o.abliteration.device = next("--abliterate-device");\n'
+         '        else if (a == "--abliterate-lora") o.abliteration.file = next("--abliterate-lora");\n'
+         '        else if (a == "--abliterate-scale") o.abliteration.scale = (float) std::atof(next("--abliterate-scale"));\n'
+         '        else if (a == "--abliterate-prompts") o.abliteration.max_prompts = std::atoi(next("--abliterate-prompts"));\n'
+         '        else if (a == "--abliterate-rank") o.abliteration.lora_rank = std::atoi(next("--abliterate-rank"));'),
+    ], args.detach, args.check)
+
+    # 4. src/models/gemma4/session.cpp (decode hooks)
+    ok &= patch_file(root / "src/models/gemma4/session.cpp", [
+        ("after",
+         '#include "models/gemma4/model.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("after",
+         "product(w.o, x.tmp, E, rows);",
+         "            heretic::ablit_hook_bf16(l, heretic::ABLIT_MOD_ATTN_O, x.act, x.tmp, rows, (int)w.o.K, E, stream_);"),
+        ("after",
+         "product(w.down, x.mlp, E, rows);",
+         "            heretic::ablit_hook_bf16(l, heretic::ABLIT_MOD_FFN_DOWN, x.act, x.mlp, rows, (int)w.down.K, E, stream_);"),
+    ], args.detach, args.check)
+
+    # 5. src/models/gemma4/prompt.cpp (prefill hooks)
+    ok &= patch_file(root / "src/models/gemma4/prompt.cpp", [
+        ("after",
+         '#include "models/gemma4/prompt.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("after",
+         "fp8::gemm(w.o.w, E, qd, w.o.scale, act_, rows, tmp_, E, fp8::Epilogue::Store, st);",
+         "        heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_ATTN_O, q_, tmp_, rows, (int)qd, E, st);"),
+        ("after",
+         "fp4d::product(w.down.w, w.down.scale, E, F, a4m_, gsm_, rows, mlp_, E, false, st);",
+         "            heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, g_, mlp_, rows, (int)F, E, st);"),
+        ("after",
+         "fp8::gemm(w.down.w, E, F, w.down.scale, act_, rows, mlp_, E, fp8::Epilogue::Store, st);",
+         "            heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, g_, mlp_, rows, (int)F, E, st);"),
+    ], args.detach, args.check)
+
+    # 6. src/models/qwen4exp/prefill/ (gdn, qsa, shared_expert hooks)
+    ok &= patch_file(root / "src/models/qwen4exp/prefill/gdn.cpp", [
+        ("after",
+         '#include "run.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("after",
+         'if (!native_proj(m.gemm, wo, m.y_h, m.bo, T, v.name("ssm_out.weight"), err)) return false;',
+         "    heretic::ablit_hook_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, m.y_h, m.bo, T, (int)wo->ne0, (int)wo->ne1, m.cs);"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/qwen4exp/prefill/qsa.cpp", [
+        ("after",
+         '#include "run.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("after",
+         'if (!native_proj(m.gemm, wo, m.attn_h, m.bo, T, v.name("attn_output.weight"), err)) return false;',
+         "    heretic::ablit_hook_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, m.attn_h, m.bo, T, (int)wo->ne0, (int)wo->ne1, m.cs);"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/qwen4exp/prefill/shared_expert.cpp", [
+        ("after",
+         '#include "run.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("after",
+         'if (!native_proj(m.gemm, wsd, m.sh_h, m.shared, T, v.name("ffn_down_shexp.weight"), err)) return false;',
+         "    heretic::ablit_hook_bf16((int)v.layer(), heretic::ABLIT_MOD_FFN_DOWN, m.sh_h, m.shared, T, (int)wsd->ne0, (int)wsd->ne1, m.cs);"),
+    ], args.detach, args.check)
+
+    # 7. src/program/serve/protocol.cpp (live ABLITERATE scale command + INFO reporting)
+    ok &= patch_file(root / "src/program/serve/protocol.cpp", [
+        ("after",
+         '#include "state.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("after",
+         'if (l == "STOP") { stop_req.store(true); continue; }',
+         '            if (l.rfind("ABLITERATE ", 0) == 0) {\n'
+         '                float s = std::strtof(l.c_str() + 11, nullptr);\n'
+         '                heretic::AblitRuntime::instance().set_scale(s);\n'
+         '                continue;\n'
+         '            }'),
+        ("after",
+         'if (text_tokenizer_note.empty()) std::printf("INFO text_prompt=1\\n");',
+         '    if (heretic::AblitRuntime::instance().has_loras()) {\n'
+         '        std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'
+         '        std::printf("INFO abliterate_scale=%.4f\\n", heretic::AblitRuntime::instance().get_scale());\n'
+         '    }'),
+    ], args.detach, args.check)
+
+    # 8. src/program/serve/session_engine.cpp (run ARA calibration on startup before READY)
+    ok &= patch_file(root / "src/program/serve/session_engine.cpp", [
+        ("after",
+         '#include "session_engine.hpp"',
+         '#include "ablit_basalt_engine.h"\n#include "ablit_basalt_runtime.h"'),
+        ("before",
+         'std::printf("READY %lld stop\\n", (long long) o.max_context);',
+         '        if (o.abliteration.enabled) {\n'
+         '            std::string ab_err;\n'
+         '            if (!heretic::ablit_basalt_run(o.abliteration, o.model, model_.desc(), *sessions_[0], text_tokenizer, ab_err)) {\n'
+         '                basalt::log::warn("heretic-basalt", "abliteration failed: %s", ab_err.c_str());\n'
+         '            } else {\n'
+         '                std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'
+         '                std::printf("INFO abliterate_scale=%.4f\\n", heretic::AblitRuntime::instance().get_scale());\n'
+         '            }\n'
+         '        }'),
+    ], args.detach, args.check)
+
+    # 9. serve/handler.py (report abliteration in /props)
+    ok &= patch_file(root / "serve/handler.py", [
+        ("after",
+         'props["basalt"] = {"version": str(version) if version else None,',
+         '            ab_lora = getattr(svc.engine, "info", {}).get("abliterate_lora")\n'
+         '            if ab_lora:\n'
+         '                ab_scale = float(getattr(svc.engine, "info", {}).get("abliterate_scale", "1.0"))\n'
+         '                props["abliteration"] = {"enabled": ab_scale != 0.0, "scale": ab_scale, "lora_path": ab_lora}'),
+    ], args.detach, args.check)
+
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

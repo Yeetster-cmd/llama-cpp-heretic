@@ -1,0 +1,137 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace heretic {
+
+// Module kinds hooked in Basalt forward passes:
+//   0 = Attention output projection (w.o / attn_output) or DeltaNet/GDN ssm_out
+//   1 = Shared/Dense FFN down projection (w.down / ffn_down_shexp)
+constexpr int ABLIT_MOD_ATTN_O   = 0;
+constexpr int ABLIT_MOD_FFN_DOWN = 1;
+constexpr int ABLIT_MAX_MODS     = 2;
+
+struct AblitLayerLora {
+    int layer = -1;
+    int kind  = 0;
+    int rank  = 0;
+    int d_in  = 0;
+    int d_out = 0;
+    float* d_A = nullptr; // [rank, d_in] row-major FP32 on GPU
+    float* d_B = nullptr; // [d_out, rank] row-major FP32 on GPU
+};
+
+struct AblitCapturedPair {
+    int layer = -1;
+    int kind  = 0;
+    int d_in  = 0;
+    int d_out = 0;
+    std::vector<float> x_in;  // [d_in]
+    std::vector<float> y_out; // [d_out]
+};
+
+struct AblitHostLora {
+    int layer = -1;
+    int kind  = 0;
+    int rank  = 0;
+    int d_in  = 0;
+    int d_out = 0;
+    std::vector<float> A; // [rank * d_in]
+    std::vector<float> B; // [d_out * rank]
+};
+
+class AblitRuntime {
+public:
+    static AblitRuntime& instance();
+
+    // Initialize runtime on a specific CUDA device (default: current device)
+    void init(int device_id = -1);
+    void clear_loras();
+
+    // Upload a full set of host LoRAs to GPU
+    bool upload_loras(const std::vector<AblitHostLora>& loras, float initial_scale = 1.0f);
+
+    // Update active scale on GPU (CUDA-graph-safe: single 4-byte copy to d_scale)
+    void set_scale(float scale, void* stream = nullptr);
+    float get_scale() const { return current_scale_; }
+    float get_default_scale() const { return default_scale_; }
+    void set_default_scale(float s) { default_scale_ = s; }
+
+    bool is_enabled() const { return enabled_ && current_scale_ != 0.0f && has_any_lora_; }
+    bool has_loras() const { return has_any_lora_; }
+    void set_enabled(bool en);
+    void set_lora_path(const std::string& path) { lora_path_ = path; }
+    const std::string& lora_path() const { return lora_path_; }
+
+    // Capture mode for ARA calibration
+    void begin_capture(int target_row);
+    void end_capture();
+    bool is_capturing() const { return capturing_; }
+    const std::vector<AblitCapturedPair>& captured() const { return captured_; }
+
+    // Forward-pass hooks (called from Gemma4 / Qwen4Exp prefill & decode)
+    // x_f32: [rows, d_in] FP32 on GPU; y_f32: [rows, d_out] FP32 on GPU (in/out)
+    void hook_f32(int layer, int kind, const float* x_f32, float* y_f32,
+                  int rows, int d_in, int d_out, void* stream);
+
+    // x_bf16: [rows, d_in] BF16 on GPU; y_f32: [rows, d_out] FP32 on GPU (in/out)
+    void hook_bf16(int layer, int kind, const void* x_bf16, float* y_f32,
+                   int rows, int d_in, int d_out, void* stream);
+
+    // Binary cache I/O (.lora.bin)
+    static bool save_lora_bin(const std::string& path,
+                              const std::vector<AblitHostLora>& loras,
+                              float optimal_scale,
+                              const std::string& model_id);
+    static bool load_lora_bin(const std::string& path,
+                              std::vector<AblitHostLora>& loras,
+                              float& optimal_scale);
+
+private:
+    AblitRuntime() = default;
+    ~AblitRuntime();
+
+    const AblitLayerLora* find_lora(int layer, int kind) const;
+
+    int device_id_ = 0;
+    bool initialized_ = false;
+    bool enabled_ = false;
+    bool has_any_lora_ = false;
+    float default_scale_ = 1.0f;
+    float current_scale_ = 0.0f;
+    std::string lora_path_;
+
+    float* d_scale_ = nullptr; // 1 float on GPU
+    float* d_tmp_h_ = nullptr; // [max_rows * max_rank] scratch on GPU
+    size_t tmp_h_cap_ = 0;
+
+    // Flat lookup table: [layer * ABLIT_MAX_MODS + kind]
+    std::vector<AblitLayerLora> loras_;
+    int max_layers_ = 0;
+
+    // Capture state
+    bool capturing_ = false;
+    int capture_row_ = -1;
+    std::vector<AblitCapturedPair> captured_;
+};
+
+// Convenience inline hooks for Basalt model files
+inline void ablit_hook_f32(int layer, int kind, const float* x_f32, float* y_f32,
+                           int rows, int d_in, int d_out, void* stream) {
+    auto& rt = AblitRuntime::instance();
+    if (rt.is_capturing() || rt.has_loras()) {
+        rt.hook_f32(layer, kind, x_f32, y_f32, rows, d_in, d_out, stream);
+    }
+}
+
+inline void ablit_hook_bf16(int layer, int kind, const void* x_bf16, float* y_f32,
+                            int rows, int d_in, int d_out, void* stream) {
+    auto& rt = AblitRuntime::instance();
+    if (rt.is_capturing() || rt.has_loras()) {
+        rt.hook_bf16(layer, kind, x_bf16, y_f32, rows, d_in, d_out, stream);
+    }
+}
+
+} // namespace heretic

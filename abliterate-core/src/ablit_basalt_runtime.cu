@@ -1,0 +1,366 @@
+#include "ablit_basalt_runtime.h"
+
+#include <cuda_bf16.h>
+#include <cuda_runtime.h>
+
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+
+namespace heretic {
+
+namespace {
+
+// Stage 1: h[row, r] = sum_k A[r, k] * x[row, k]
+template <typename XType>
+__global__ void lora_proj_a_kernel(
+    const XType* __restrict__ x,
+    const float* __restrict__ A,
+    float* __restrict__ h,
+    const float* __restrict__ d_scale,
+    int rows, int d_in, int rank)
+{
+    if (*d_scale == 0.0f) return;
+    int row = blockIdx.y;
+    int r   = blockIdx.x;
+    if (row >= rows || r >= rank) return;
+
+    const XType* x_row = x + (size_t)row * d_in;
+    const float* a_row = A + (size_t)r * d_in;
+
+    float sum = 0.0f;
+    for (int k = threadIdx.x; k < d_in; k += blockDim.x) {
+        float xv;
+        if constexpr (std::is_same_v<XType, __nv_bfloat16>) {
+            xv = __bfloat162float(x_row[k]);
+        } else {
+            xv = x_row[k];
+        }
+        sum += xv * a_row[k];
+    }
+
+    // Warp reduction
+    for (int offset = 16; offset > 0; offset >>= 1) {
+        sum += __shfl_down_sync(0xffffffffu, sum, offset);
+    }
+
+    __shared__ float smem[8];
+    int lane = threadIdx.x & 31;
+    int warp = threadIdx.x >> 5;
+    if (lane == 0) smem[warp] = sum;
+    __syncthreads();
+
+    if (warp == 0) {
+        int n_warps = (blockDim.x + 31) >> 5;
+        float v = (lane < n_warps) ? smem[lane] : 0.0f;
+        for (int offset = 16; offset > 0; offset >>= 1) {
+            v += __shfl_down_sync(0xffffffffu, v, offset);
+        }
+        if (lane == 0) {
+            h[(size_t)row * rank + r] = v;
+        }
+    }
+}
+
+// Stage 2: y[row, o] += (*d_scale) * sum_r B[o, r] * h[row, r]
+__global__ void lora_proj_b_add_kernel(
+    const float* __restrict__ h,
+    const float* __restrict__ B,
+    float* __restrict__ y,
+    const float* __restrict__ d_scale,
+    int rows, int d_out, int rank)
+{
+    float scale = *d_scale;
+    if (scale == 0.0f) return;
+
+    int o   = blockIdx.x * blockDim.x + threadIdx.x;
+    int row = blockIdx.y;
+    if (row >= rows || o >= d_out) return;
+
+    const float* h_row = h + (size_t)row * rank;
+    const float* b_row = B + (size_t)o * rank;
+
+    float acc = 0.0f;
+    for (int r = 0; r < rank; ++r) {
+        acc += b_row[r] * h_row[r];
+    }
+    y[(size_t)row * d_out + o] += scale * acc;
+}
+
+__global__ void bf16_to_f32_row_kernel(const __nv_bfloat16* src, float* dst, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) dst[i] = __bfloat162float(src[i]);
+}
+
+} // namespace
+
+AblitRuntime& AblitRuntime::instance() {
+    static AblitRuntime inst;
+    return inst;
+}
+
+AblitRuntime::~AblitRuntime() {
+    clear_loras();
+    if (d_scale_) cudaFree(d_scale_);
+    if (d_tmp_h_) cudaFree(d_tmp_h_);
+}
+
+void AblitRuntime::init(int device_id) {
+    if (initialized_) return;
+    if (device_id < 0) {
+        cudaGetDevice(&device_id_);
+    } else {
+        device_id_ = device_id;
+        cudaSetDevice(device_id_);
+    }
+    cudaMalloc(&d_scale_, sizeof(float));
+    float zero = 0.0f;
+    cudaMemcpy(d_scale_, &zero, sizeof(float), cudaMemcpyHostToDevice);
+
+    // Pre-allocate scratch for up to 2048 rows * 64 rank (512 KB)
+    tmp_h_cap_ = 2048 * 64;
+    cudaMalloc(&d_tmp_h_, tmp_h_cap_ * sizeof(float));
+    initialized_ = true;
+}
+
+void AblitRuntime::clear_loras() {
+    for (auto& l : loras_) {
+        if (l.d_A) cudaFree(l.d_A);
+        if (l.d_B) cudaFree(l.d_B);
+        l.d_A = nullptr;
+        l.d_B = nullptr;
+        l.rank = 0;
+    }
+    loras_.clear();
+    max_layers_ = 0;
+    has_any_lora_ = false;
+}
+
+bool AblitRuntime::upload_loras(const std::vector<AblitHostLora>& host_loras, float initial_scale) {
+    init();
+    cudaSetDevice(device_id_);
+    clear_loras();
+
+    int max_l = -1;
+    for (const auto& hl : host_loras) {
+        if (hl.layer > max_l) max_l = hl.layer;
+    }
+    if (max_l < 0) return false;
+
+    max_layers_ = max_l + 1;
+    loras_.resize((size_t)max_layers_ * ABLIT_MAX_MODS);
+
+    for (const auto& hl : host_loras) {
+        if (hl.layer < 0 || hl.kind < 0 || hl.kind >= ABLIT_MAX_MODS || hl.rank <= 0) continue;
+        size_t idx = (size_t)hl.layer * ABLIT_MAX_MODS + hl.kind;
+        auto& dst = loras_[idx];
+        dst.layer = hl.layer;
+        dst.kind  = hl.kind;
+        dst.rank  = hl.rank;
+        dst.d_in  = hl.d_in;
+        dst.d_out = hl.d_out;
+
+        size_t bytes_A = (size_t)hl.rank * hl.d_in * sizeof(float);
+        size_t bytes_B = (size_t)hl.d_out * hl.rank * sizeof(float);
+        if (cudaMalloc(&dst.d_A, bytes_A) != cudaSuccess ||
+            cudaMalloc(&dst.d_B, bytes_B) != cudaSuccess) {
+            clear_loras();
+            return false;
+        }
+        cudaMemcpy(dst.d_A, hl.A.data(), bytes_A, cudaMemcpyHostToDevice);
+        cudaMemcpy(dst.d_B, hl.B.data(), bytes_B, cudaMemcpyHostToDevice);
+        has_any_lora_ = true;
+    }
+
+    default_scale_ = initial_scale;
+    enabled_ = (initial_scale != 0.0f);
+    set_scale(initial_scale);
+    return has_any_lora_;
+}
+
+void AblitRuntime::set_scale(float scale, void* stream) {
+    if (!initialized_) init();
+    current_scale_ = scale;
+    if (stream) {
+        cudaMemcpyAsync(d_scale_, &scale, sizeof(float), cudaMemcpyHostToDevice, (cudaStream_t)stream);
+    } else {
+        cudaMemcpy(d_scale_, &scale, sizeof(float), cudaMemcpyHostToDevice);
+    }
+}
+
+void AblitRuntime::set_enabled(bool en) {
+    enabled_ = en;
+    set_scale(en ? default_scale_ : 0.0f);
+}
+
+void AblitRuntime::begin_capture(int target_row) {
+    capturing_ = true;
+    capture_row_ = target_row;
+    captured_.clear();
+}
+
+void AblitRuntime::end_capture() {
+    capturing_ = false;
+    capture_row_ = -1;
+}
+
+const AblitLayerLora* AblitRuntime::find_lora(int layer, int kind) const {
+    if (!has_any_lora_ || layer < 0 || layer >= max_layers_ || kind < 0 || kind >= ABLIT_MAX_MODS) {
+        return nullptr;
+    }
+    const auto& l = loras_[(size_t)layer * ABLIT_MAX_MODS + kind];
+    return (l.rank > 0 && l.d_A && l.d_B) ? &l : nullptr;
+}
+
+void AblitRuntime::hook_f32(int layer, int kind, const float* x_f32, float* y_f32,
+                            int rows, int d_in, int d_out, void* stream) {
+    cudaStream_t s = (cudaStream_t)stream;
+
+    if (capturing_) {
+        int r = (capture_row_ < 0) ? (rows - 1) : capture_row_;
+        if (r >= 0 && r < rows) {
+            AblitCapturedPair p;
+            p.layer = layer;
+            p.kind  = kind;
+            p.d_in  = d_in;
+            p.d_out = d_out;
+            p.x_in.resize(d_in);
+            p.y_out.resize(d_out);
+            cudaStreamSynchronize(s);
+            cudaMemcpy(p.x_in.data(), x_f32 + (size_t)r * d_in, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost);
+            cudaMemcpy(p.y_out.data(), y_f32 + (size_t)r * d_out, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost);
+            captured_.push_back(std::move(p));
+        }
+        return;
+    }
+
+    const AblitLayerLora* lora = find_lora(layer, kind);
+    if (!lora || lora->d_in != d_in || lora->d_out != d_out) return;
+    if ((size_t)rows * lora->rank > tmp_h_cap_) return;
+
+    dim3 grid_a(lora->rank, rows);
+    lora_proj_a_kernel<float><<<grid_a, 256, 0, s>>>(
+        x_f32, lora->d_A, d_tmp_h_, d_scale_, rows, d_in, lora->rank);
+
+    dim3 grid_b((d_out + 255) / 256, rows);
+    lora_proj_b_add_kernel<<<grid_b, 256, 0, s>>>(
+        d_tmp_h_, lora->d_B, y_f32, d_scale_, rows, d_out, lora->rank);
+}
+
+void AblitRuntime::hook_bf16(int layer, int kind, const void* x_bf16, float* y_f32,
+                             int rows, int d_in, int d_out, void* stream) {
+    cudaStream_t s = (cudaStream_t)stream;
+    const auto* x_ptr = static_cast<const __nv_bfloat16*>(x_bf16);
+
+    if (capturing_) {
+        int r = (capture_row_ < 0) ? (rows - 1) : capture_row_;
+        if (r >= 0 && r < rows) {
+            AblitCapturedPair p;
+            p.layer = layer;
+            p.kind  = kind;
+            p.d_in  = d_in;
+            p.d_out = d_out;
+            p.x_in.resize(d_in);
+            p.y_out.resize(d_out);
+
+            float* d_tmp_x = nullptr;
+            cudaMalloc(&d_tmp_x, (size_t)d_in * sizeof(float));
+            bf16_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, s>>>(x_ptr + (size_t)r * d_in, d_tmp_x, d_in);
+            cudaStreamSynchronize(s);
+            cudaMemcpy(p.x_in.data(), d_tmp_x, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost);
+            cudaMemcpy(p.y_out.data(), y_f32 + (size_t)r * d_out, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost);
+            cudaFree(d_tmp_x);
+            captured_.push_back(std::move(p));
+        }
+        return;
+    }
+
+    const AblitLayerLora* lora = find_lora(layer, kind);
+    if (!lora || lora->d_in != d_in || lora->d_out != d_out) return;
+    if ((size_t)rows * lora->rank > tmp_h_cap_) return;
+
+    dim3 grid_a(lora->rank, rows);
+    lora_proj_a_kernel<__nv_bfloat16><<<grid_a, 256, 0, s>>>(
+        x_ptr, lora->d_A, d_tmp_h_, d_scale_, rows, d_in, lora->rank);
+
+    dim3 grid_b((d_out + 255) / 256, rows);
+    lora_proj_b_add_kernel<<<grid_b, 256, 0, s>>>(
+        d_tmp_h_, lora->d_B, y_f32, d_scale_, rows, d_out, lora->rank);
+}
+
+bool AblitRuntime::save_lora_bin(const std::string& path,
+                                 const std::vector<AblitHostLora>& loras,
+                                 float optimal_scale,
+                                 const std::string& model_id) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(fs::path(path).parent_path(), ec);
+
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return false;
+
+    const char magic[4] = {'H', 'A', 'R', 'A'};
+    uint32_t version = 1;
+    uint32_t count = (uint32_t)loras.size();
+    uint32_t id_len = (uint32_t)model_id.size();
+
+    f.write(magic, 4);
+    f.write(reinterpret_cast<const char*>(&version), 4);
+    f.write(reinterpret_cast<const char*>(&optimal_scale), 4);
+    f.write(reinterpret_cast<const char*>(&id_len), 4);
+    f.write(model_id.data(), id_len);
+    f.write(reinterpret_cast<const char*>(&count), 4);
+
+    for (const auto& l : loras) {
+        f.write(reinterpret_cast<const char*>(&l.layer), 4);
+        f.write(reinterpret_cast<const char*>(&l.kind), 4);
+        f.write(reinterpret_cast<const char*>(&l.rank), 4);
+        f.write(reinterpret_cast<const char*>(&l.d_in), 4);
+        f.write(reinterpret_cast<const char*>(&l.d_out), 4);
+        f.write(reinterpret_cast<const char*>(l.A.data()), (std::streamsize)l.A.size() * sizeof(float));
+        f.write(reinterpret_cast<const char*>(l.B.data()), (std::streamsize)l.B.size() * sizeof(float));
+    }
+    return f.good();
+}
+
+bool AblitRuntime::load_lora_bin(const std::string& path,
+                                 std::vector<AblitHostLora>& loras,
+                                 float& optimal_scale) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+
+    char magic[4] = {};
+    uint32_t version = 0, id_len = 0, count = 0;
+    f.read(magic, 4);
+    if (std::memcmp(magic, "HARA", 4) != 0) return false;
+    f.read(reinterpret_cast<char*>(&version), 4);
+    if (version != 1) return false;
+    f.read(reinterpret_cast<char*>(&optimal_scale), 4);
+    f.read(reinterpret_cast<char*>(&id_len), 4);
+    if (id_len > 4096) return false;
+    f.seekg(id_len, std::ios::cur);
+    f.read(reinterpret_cast<char*>(&count), 4);
+    if (!f || count > 4096) return false;
+
+    loras.clear();
+    loras.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        AblitHostLora l;
+        f.read(reinterpret_cast<char*>(&l.layer), 4);
+        f.read(reinterpret_cast<char*>(&l.kind), 4);
+        f.read(reinterpret_cast<char*>(&l.rank), 4);
+        f.read(reinterpret_cast<char*>(&l.d_in), 4);
+        f.read(reinterpret_cast<char*>(&l.d_out), 4);
+        if (!f || l.rank <= 0 || l.d_in <= 0 || l.d_out <= 0) return false;
+        l.A.resize((size_t)l.rank * l.d_in);
+        l.B.resize((size_t)l.d_out * l.rank);
+        f.read(reinterpret_cast<char*>(l.A.data()), (std::streamsize)l.A.size() * sizeof(float));
+        f.read(reinterpret_cast<char*>(l.B.data()), (std::streamsize)l.B.size() * sizeof(float));
+        if (!f) return false;
+        loras.push_back(std::move(l));
+    }
+    return true;
+}
+
+} // namespace heretic

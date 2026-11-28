@@ -26,6 +26,7 @@ bool ablit_basalt_run(
     basalt::model::ModelSession& session,
     basalt::program::Tokenizer& tokenizer,
     std::string& err,
-    std::function<void()> reset_session = nullptr);
+    std::function<void()> reset_session = nullptr,
+    std::vector<int32_t> eog_ids = {});
 
 } // namespace heretic

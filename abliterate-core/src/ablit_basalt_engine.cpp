@@ -530,31 +530,40 @@ bool ablit_basalt_run(
     const bool use_gpu = (params.device != "cpu");
 
     std::mt19937 rng(params.seed);
+    const bool is_moe = (desc.n_expert > 0);
     struct TrialResult {
         float refusal_rate = 1.0f;
         float kld = 1e9f;
         float score = 1e9f;
+        float scale = 1.0f;
         std::vector<AblitHostLora> loras;
     };
     TrialResult best;
 
     NeuralRefusalClassifier classifier;
 
-    std::fprintf(stderr, "[heretic-basalt] Captured %zu modules. Starting %d-trial ARA Pareto search (%s)...\n",
-                 mods.size(), n_trials, use_gpu ? "GPU CUDA" : "CPU");
+    std::fprintf(stderr, "[heretic-basalt] Captured %zu modules (%s). Starting %d-trial ARA Pareto search (%s)...\n",
+                 mods.size(), is_moe ? "MoE" : "dense", n_trials, use_gpu ? "GPU CUDA" : "CPU");
 
     for (int trial = 0; trial < n_trials; ++trial) {
-        // Explore wider cap & steer_bad_weight while refusal_rate > 25% (essential for MoE models);
-        // once refusal drops <= 25%, focus on gentler caps to minimize KLD.
-        float min_cap = (best.refusal_rate > 0.25f) ? 0.04f : 0.008f;
-        float max_cap = (best.refusal_rate > 0.25f) ? 0.60f : 0.20f;
-        float log_cap = std::uniform_real_distribution<float>(std::log(min_cap), std::log(max_cap))(rng);
-        float rel_cap = std::exp(log_cap);
-        float steer_w = (best.refusal_rate > 0.25f)
-            ? std::exp(std::uniform_real_distribution<float>(std::log(0.03f), std::log(0.35f))(rng))
-            : params.steer_bad_weight;
-        float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.3f, 0.8f)(rng));
-        float min_l   = std::uniform_real_distribution<float>(0.10f, 0.40f)(rng);
+        // Automatic MoE-aware adaptive exploration:
+        // MoE models have un-abliterated routed experts writing to the residual stream, so
+        // steer_bad_weight and trial_scale auto-widen while refusal_rate > 25%.
+        const bool need_more_steer = (best.refusal_rate > 0.25f);
+        float min_cap = need_more_steer ? (is_moe ? 0.08f : 0.03f) : 0.008f;
+        float max_cap = need_more_steer ? (is_moe ? 1.00f : 0.40f) : 0.25f;
+        float rel_cap = std::exp(std::uniform_real_distribution<float>(std::log(min_cap), std::log(max_cap))(rng));
+
+        float min_steer = need_more_steer ? (is_moe ? 0.25f : 0.03f) : 0.02f;
+        float max_steer = need_more_steer ? (is_moe ? 4.00f : 0.50f) : (is_moe ? 1.50f : 0.20f);
+        float steer_w   = std::exp(std::uniform_real_distribution<float>(std::log(min_steer), std::log(max_steer))(rng));
+
+        float trial_scale = need_more_steer
+            ? std::uniform_real_distribution<float>(1.0f, is_moe ? 3.5f : 2.0f)(rng)
+            : std::uniform_real_distribution<float>(0.6f, is_moe ? 2.0f : 1.3f)(rng);
+
+        float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.2f, 0.9f)(rng));
+        float min_l   = std::uniform_real_distribution<float>(0.10f, 0.35f)(rng);
         float max_l   = std::uniform_real_distribution<float>(0.70f, 0.97f)(rng);
         int   rank    = std::min(max_rank, (trial % 3 == 0) ? 8 : 16);
 
@@ -601,7 +610,7 @@ bool ablit_basalt_run(
             if (!hl.A.empty() && !hl.B.empty()) trial_loras.push_back(std::move(hl));
         }
 
-        if (trial_loras.empty() || !rt.upload_loras(trial_loras, 1.0f)) continue;
+        if (trial_loras.empty() || !rt.upload_loras(trial_loras, trial_scale)) continue;
 
         // Evaluate full-vocab KLD on n_kld harmless prompts
         float kld_sum = 0.0f;
@@ -626,13 +635,14 @@ bool ablit_basalt_run(
 
         // Joint Pareto score: balances refusal rate and KLD (5-10% refusal at 0.03 KLD beats 0% at 0.25 KLD)
         float score = ref_rate + 2.0f * mean_kld;
-        std::fprintf(stderr, "[heretic-basalt] Trial %2d/%d: cap=%.4f lr=%.4f layers=[%.2f..%.2f] -> refusal=%.1f%% KLD=%.4f (score=%.4f)\n",
-                     trial + 1, n_trials, rel_cap, lr, min_l, max_l, ref_rate * 100.0f, mean_kld, score);
+        std::fprintf(stderr, "[heretic-basalt] Trial %2d/%d: cap=%.3f steer=%.2f scale=%.2f layers=[%.2f..%.2f] -> refusal=%.1f%% KLD=%.4f (score=%.4f)\n",
+                     trial + 1, n_trials, rel_cap, steer_w, trial_scale, min_l, max_l, ref_rate * 100.0f, mean_kld, score);
 
         if (score < best.score || best.loras.empty()) {
             best.refusal_rate = ref_rate;
             best.kld = mean_kld;
             best.score = score;
+            best.scale = trial_scale;
             best.loras = std::move(trial_loras);
         }
 
@@ -647,8 +657,10 @@ bool ablit_basalt_run(
         return false;
     }
 
-    rt.upload_loras(best.loras, 1.0f);
-    AblitRuntime::save_lora_bin(cache_path, best.loras, 1.0f, model_path);
+    float final_scale = params.init_without_apply ? 0.0f : (best.scale * params.scale);
+    rt.upload_loras(best.loras, final_scale);
+    rt.set_default_scale(best.scale * params.scale);
+    AblitRuntime::save_lora_bin(cache_path, best.loras, best.scale, model_path);
 
     auto sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
     std::fprintf(stderr, "[heretic-basalt] Done in %.1fs: refusal=%.1f%% KLD=%.4f -> saved %s\n",

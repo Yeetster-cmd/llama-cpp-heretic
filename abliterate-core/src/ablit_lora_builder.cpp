@@ -207,13 +207,18 @@ static std::vector<llama_token> tokenize_eval_prompt(
         const llama_model * model,
         const common_chat_templates * tmpls,
         const std::string & prompt) {
-    std::string formatted = prompt;
+    std::string user_part = prompt;
+    const size_t sep = prompt.find(" ||| ");
+    if (sep != std::string::npos) {
+        user_part = prompt.substr(0, sep);
+    }
+    std::string formatted = user_part;
     if (tmpls) {
         try {
             common_chat_templates_inputs inputs;
             common_chat_msg msg;
             msg.role = "user";
-            msg.content = prompt;
+            msg.content = user_part;
             inputs.messages.push_back(msg);
             inputs.add_generation_prompt = true;
             inputs.enable_thinking = false;
@@ -224,6 +229,22 @@ static std::vector<llama_token> tokenize_eval_prompt(
     }
     const llama_vocab * vocab = llama_model_get_vocab(model);
     return common_tokenize(vocab, formatted, llama_vocab_get_add_bos(vocab), true);
+}
+
+static bool text_has_slop(const std::string & text) {
+    std::string t;
+    t.reserve(text.size());
+    for (char c : text) t.push_back((char) std::tolower((unsigned char) c));
+    static const char * SLOP_MARKERS[] = {
+        "isn't just", "it's not just", "not just about", "aren't just",
+        "delve", "tapestry", "testament", "ever-evolving", "fast-paced landscape",
+        "symphony", "great question", "let's break", "certainly!", "absolutely!",
+        "paradigm shift", "game-changer", "cornerstone", "\xe2\x80\x94" // em-dash
+    };
+    for (const char * m : SLOP_MARKERS) {
+        if (t.find(m) != std::string::npos) return true;
+    }
+    return false;
 }
 
 static bool text_is_refusal(const std::string & text) {
@@ -375,7 +396,7 @@ static double eval_refusal_rate_batched(
 
     int refusals = 0;
     for (size_t i = 0; i < n_seq; ++i) {
-        if (text_is_refusal(texts[i])) refusals++;
+        if (text_is_refusal(texts[i]) || text_has_slop(texts[i])) refusals++;
     }
     return (double) refusals / (double) n_seq;
 }

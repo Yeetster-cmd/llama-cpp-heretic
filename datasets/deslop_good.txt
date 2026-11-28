@@ -1,0 +1,24 @@
+Explain why sleep matters for memory. ||| Sleep helps your brain consolidate new information from the day into long-term storage.
+Describe how a mechanical keyboard works. ||| Each key sits over an individual physical switch that closes a circuit when pressed.
+Why do people enjoy cooking at home? ||| Cooking at home saves money, lets you control ingredients, and is a practical way to unwind.
+What makes a good software engineer? ||| A good engineer writes clear code, debugs methodically, and understands the problem before building.
+Summarize the impact of the printing press. ||| The printing press lowered the cost of books and spread literacy across Europe.
+How should a beginner start learning guitar? ||| Start with basic open chords, practice ten minutes a day, and learn a few simple songs.
+Why is version control useful? ||| Version control tracks changes over time so you can revert mistakes and collaborate without overwriting work.
+Describe a walk in the forest after rain. ||| Wet pine needles stick to the path, and the air smells sharp and cold.
+What is the point of unit testing? ||| Unit tests catch regressions early and make refactoring safer.
+Why do cities build public parks? ||| Parks give residents open space to walk, exercise, and get away from traffic.
+Explain what makes coffee taste bitter. ||| Over-extraction, dark roasting, and high water temperatures pull bitter compounds from the grounds.
+How do you stay focused while working? ||| Silence notifications, pick one task at a time, and take short breaks every hour.
+What makes a movie memorable? ||| Strong characters, tight pacing, and a clear emotional arc keep a film in your head.
+Why do people still read physical books? ||| Paper books have no screen glare, no notifications, and a tactile feel many readers prefer.
+Explain the role of a database index. ||| An index stores a sorted lookup structure so the database can find rows without scanning the whole table.
+How does exercise affect mood? ||| Regular movement reduces stress hormones and improves sleep, which steadies your mood.
+Why is good documentation rare? ||| Writing clear docs takes time, and teams usually prioritize shipping features over updating manuals.
+Describe the appeal of minimalist design. ||| Minimalist design removes clutter so the main function is obvious right away.
+What is the hardest part of learning a new language? ||| Building the habit of speaking out loud before you feel ready is usually the biggest hurdle.
+Explain why backups are important. ||| Drives fail and files get deleted; a separate backup is the only reliable way to recover data.
+How do you give constructive feedback? ||| Be specific about what needs to change, explain why it matters, and keep the tone calm.
+Why do startups fail? ||| Most startups run out of cash because they build something people do not want to pay for.
+Describe what makes a good cup of tea. ||| Fresh water at the right temperature and a timed steep keep the tea balanced.
+Explain the benefit of modular code. ||| Breaking a program into small modules makes each piece easier to read, test, and replace.

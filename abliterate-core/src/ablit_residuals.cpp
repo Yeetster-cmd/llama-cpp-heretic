@@ -103,13 +103,22 @@ static std::vector<llama_token> tokenize_prompt_with_template(
         const llama_model * model,
         const common_chat_templates * tmpls,
         const std::string & prompt) {
-    std::string formatted = prompt;
+    // Support optional "USER_PROMPT ||| ASSISTANT_PREFIX" for mid-generation style steering (e.g. deslop)
+    std::string user_part = prompt;
+    std::string asst_prefix;
+    const size_t sep = prompt.find(" ||| ");
+    if (sep != std::string::npos) {
+        user_part   = prompt.substr(0, sep);
+        asst_prefix = prompt.substr(sep + 5);
+    }
+
+    std::string formatted = user_part;
     if (tmpls) {
         try {
             common_chat_templates_inputs inputs;
             common_chat_msg msg;
             msg.role = "user";
-            msg.content = prompt;
+            msg.content = user_part;
             inputs.messages.push_back(msg);
             inputs.add_generation_prompt = true;
             inputs.enable_thinking = false;
@@ -119,8 +128,11 @@ static std::vector<llama_token> tokenize_prompt_with_template(
                 formatted = std::move(rendered);
             }
         } catch (...) {
-            formatted = prompt;
+            formatted = user_part;
         }
+    }
+    if (!asst_prefix.empty()) {
+        formatted += asst_prefix;
     }
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const bool add_bos = llama_vocab_get_add_bos(vocab);

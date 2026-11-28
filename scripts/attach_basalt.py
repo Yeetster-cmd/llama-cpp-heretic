@@ -226,6 +226,9 @@ def main() -> int:
          '        std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'
          '        std::printf("INFO abliterate_scale=%.4f\\n", heretic::AblitRuntime::instance().get_scale());\n'
          '    }'),
+        ("before",
+         '    after_input_start();',
+         '    if (o.abliteration.enabled) heretic::AblitRuntime::instance().init();'),
     ], args.detach, args.check)
 
     # 8. src/program/serve/session_engine.cpp (run ARA calibration on startup before READY)

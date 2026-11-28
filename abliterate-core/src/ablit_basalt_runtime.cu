@@ -328,7 +328,7 @@ void AblitRuntime::end_capture() {
 
 void AblitRuntime::hook_graph_f32(int layer, int kind, const float* x_f32, float* y_f32,
                                   int rows, int d_in, int d_out, void* stream) {
-    if (!initialized_) init();
+    if (!initialized_) return; // Only active when initialized before graph capture (--abliterate on/off)
     int slot = layer * ABLIT_MAX_MODS + kind;
     if (slot < 0 || slot >= kMaxGraphSlots) return;
     cudaStream_t s = (cudaStream_t)stream;

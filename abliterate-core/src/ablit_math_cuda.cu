@@ -96,12 +96,26 @@ struct cuda_ibuf {
     bool alloc(size_t count) { return cudaMalloc(&ptr, count * sizeof(int)) == cudaSuccess; }
 };
 
-static cublasHandle_t get_cublas_handle() {
-    static cublasHandle_t handle = nullptr;
-    if (!handle) {
-        cublasCreate(&handle);
+struct cublas_scoped {
+    cublasHandle_t handle = nullptr;
+    cublas_scoped() { cublasCreate(&handle); }
+    ~cublas_scoped() { if (handle) cublasDestroy(handle); }
+};
+
+static int pick_freest_cuda_device() {
+    int count = 0;
+    if (cudaGetDeviceCount(&count) != cudaSuccess || count <= 0) return -1;
+    int best_dev = 0;
+    size_t best_free = 0;
+    for (int d = 0; d < count; ++d) {
+        if (cudaSetDevice(d) != cudaSuccess) continue;
+        size_t free_b = 0, total_b = 0;
+        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b > best_free) {
+            best_free = free_b;
+            best_dev = d;
+        }
     }
-    return handle;
+    return best_dev;
 }
 
 } // namespace
@@ -140,8 +154,15 @@ bool ablit_compute_lora_ara_cuda(
     std::uniform_real_distribution<float> udist(-bound, bound);
     for (float & v : out_A) v = udist(rng);
 
-    cublasHandle_t handle = get_cublas_handle();
-    if (!handle) return false;
+    int prev_dev = 0;
+    cudaGetDevice(&prev_dev);
+    const int dev = pick_freest_cuda_device();
+    if (dev < 0) return false;
+    cudaSetDevice(dev);
+
+    cublas_scoped cb;
+    cublasHandle_t handle = cb.handle;
+    if (!handle) { cudaSetDevice(prev_dev); return false; }
 
     const int kk_g = std::min(cfg.neighbor_count, n_good);
     const int kk_b = std::min(cfg.neighbor_count, n_bad);
@@ -266,5 +287,6 @@ bool ablit_compute_lora_ara_cuda(
     cudaMemcpy(out_A.data(), d_A.ptr, sz_A * sizeof(float), cudaMemcpyDeviceToHost);
     cudaMemcpy(out_B.data(), d_B.ptr, sz_B * sizeof(float), cudaMemcpyDeviceToHost);
     cudaDeviceSynchronize();
+    cudaSetDevice(prev_dev);
     return true;
 }

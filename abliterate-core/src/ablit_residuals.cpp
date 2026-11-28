@@ -40,7 +40,8 @@ static bool ablit_ara_cb_eval(struct ggml_tensor * t, bool ask, void * user_data
     bool is_attn = false;
     bool is_ffn  = false;
 
-    if (parse_layer_suffix(t->name, "kqv_out-", il)) {
+    if (parse_layer_suffix(t->name, "kqv_out-", il) ||
+        parse_layer_suffix(t->name, "final_output-", il)) {
         is_attn = true;
     } else if (!st->attn_only && (
                parse_layer_suffix(t->name, "ffn_geglu-", il) ||

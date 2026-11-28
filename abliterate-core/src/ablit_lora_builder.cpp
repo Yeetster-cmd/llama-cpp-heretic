@@ -473,6 +473,7 @@ bool ablit_ensure_lora_gguf(
 
     for (int il = cap_start; il <= cap_end; ++il) {
         precompute_one("blk." + std::to_string(il) + ".attn_output.weight", il, acts.attn_in[il]);
+        precompute_one("blk." + std::to_string(il) + ".ssm_out.weight", il, acts.attn_in[il]);
         if (!params.attn_only) {
             precompute_one("blk." + std::to_string(il) + ".ffn_down.weight", il, acts.ffn_in[il]);
             precompute_one("blk." + std::to_string(il) + ".ffn_down_shexp.weight", il, acts.ffn_in[il]);

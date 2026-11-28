@@ -354,7 +354,7 @@ def main() -> int:
          '        qdesc.n_expert = g.n_expert;\n'
          '        QfnSlotSession ab_sess(*this, 0);\n'
          '        std::string ab_err;\n'
-         '        if (!heretic::ablit_basalt_run(o.abliteration, o.model, qdesc, ab_sess, text_tokenizer, ab_err, [&]{ ab_sess.reset(); auto z=[&](basalt::core::SessionState& st){ if (st.gdn_state && st.gdn_alloc > 0) cudaMemsetAsync(st.gdn_state, 0, (size_t)st.gdn_alloc * basalt::core::gdn_state_floats(g) * 4, ver.stream()); if (st.ple_hist) cudaMemsetAsync(st.ple_hist, 0, (size_t)basalt::core::ple_hist_bytes(), ver.stream()); }; z(ss); if (!rviews.empty()) z(rviews[0]); cudaStreamSynchronize(ver.stream()); })) {\n'
+         '        if (!heretic::ablit_basalt_run(o.abliteration, o.model, qdesc, ab_sess, text_tokenizer, ab_err, [&]{ ab_sess.reset(); basalt::core::session_zero(ss, g, nullptr, ver.stream()); if (!rviews.empty()) basalt::core::session_zero(rviews[0], g, nullptr, ver.stream()); cudaStreamSynchronize(ver.stream()); })) {\n'
          '            basalt::log::warn("heretic-basalt", "abliteration failed: %s", ab_err.c_str());\n'
          '        } else {\n'
          '            std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'

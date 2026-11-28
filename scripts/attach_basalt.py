@@ -254,10 +254,10 @@ def main() -> int:
          '            elif path == "/props":\n                if self._authorized():\n                    self._props()',
          '            elif path == "/abliterate":\n'
          '                if self._authorized():\n'
-         '                    svc = router.shown()\n'
-         '                    info = getattr(svc.engine, "info", {}) if svc else {}\n'
-         '                    sc = float(info.get("abliterate_scale", "0.0"))\n'
-         '                    self._json(200, {"enabled": sc != 0.0, "scale": sc, "lora_path": info.get("abliterate_lora", "")})'),
+         '                    _ab_svc = router.shown()\n'
+         '                    _ab_info = getattr(_ab_svc.engine, "info", {}) if _ab_svc else {}\n'
+         '                    _ab_sc = float(_ab_info.get("abliterate_scale", "0.0"))\n'
+         '                    self._json(200, {"enabled": _ab_sc != 0.0, "scale": _ab_sc, "lora_path": _ab_info.get("abliterate_lora", "")})'),
         ("before",
          '                if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):',
          '                if path == "/abliterate":\n'

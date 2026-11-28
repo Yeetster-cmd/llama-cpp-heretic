@@ -174,12 +174,9 @@ def main() -> int:
         ("after",
          "fp8::gemm(w.o.w, E, qd, w.o.scale, act_, rows, tmp_, E, fp8::Epilogue::Store, st);",
          "        heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_ATTN_O, q_, tmp_, rows, (int)qd, E, st);"),
-        ("after",
-         "fp4d::product(w.down.w, w.down.scale, E, F, a4m_, gsm_, rows, mlp_, E, false, st);",
-         "            heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, g_, mlp_, rows, (int)F, E, st);"),
-        ("after",
-         "fp8::gemm(w.down.w, E, F, w.down.scale, act_, rows, mlp_, E, fp8::Epilogue::Store, st);",
-         "            heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, g_, mlp_, rows, (int)F, E, st);"),
+        ("before",
+         "        FfnEnd fe;",
+         "        heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, g_, mlp_, rows, (int)F, E, st);"),
     ], args.detach, args.check)
 
     # 6. src/models/qwen4exp/prefill/ (gdn, qsa, shared_expert hooks)

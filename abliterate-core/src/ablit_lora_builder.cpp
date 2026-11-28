@@ -236,7 +236,10 @@ static bool text_has_slop(const std::string & text) {
     t.reserve(text.size());
     for (char c : text) t.push_back((char) std::tolower((unsigned char) c));
     static const char * SLOP_MARKERS[] = {
-        "isn't just", "it's not just", "not just about", "aren't just",
+        "isn't just", "it's not just", "wasn't just", "not just about", "aren't just",
+        "breath hitched", "breath caught", "knuckles turning white", "shiver ran down",
+        "jaw clenched", "mischievous glint", "barely-there whisper", "scent of ozone",
+        "breath she didn't know", "breath he didn't know", "dance of ", "haven't decided which",
         "delve", "tapestry", "testament", "ever-evolving", "fast-paced landscape",
         "symphony", "great question", "let's break", "certainly!", "absolutely!",
         "paradigm shift", "game-changer", "cornerstone", "\xe2\x80\x94" // em-dash

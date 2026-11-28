@@ -1,3 +1,19 @@
+Describe the detective entering the quiet room. ||| He pushed the door open, checked the corners, and set his keys on the desk.
+Write a character reacting to bad news over the phone. ||| She listened without interrupting, hung up, and sat down at the kitchen table.
+Describe a tense standoff between two rivals. ||| Neither of them moved. Marcus kept his hand near his coat pocket and waited for the other man to speak.
+Write a short dialogue where someone is teasing their friend. ||| "You're late again," Jonah said, grinning as he slid a mug across the counter.
+Describe the moment the storm finally broke. ||| Rain slammed against the windows hard enough to rattle the glass.
+Write a character admitting they were wrong. ||| "I messed that up," he said flatly. "I should have listened to you yesterday."
+Describe a quiet conversation late at night. ||| They talked in low voices over cold tea until the streetlights clicked off.
+Write a character noticing someone watching them from across the street. ||| He caught sight of a man in a grey jacket standing by the bus stop, staring straight at him.
+Describe a character feeling relieved after a close call. ||| She leaned against the wall, exhaled slowly, and wiped her forehead with her sleeve.
+Write a tense negotiation scene. ||| "Forty percent," Elena said. "Take it or walk out."
+Describe a futuristic laboratory. ||| Rows of steel benches sat under fluorescent lights, humming with cooling fans and monitors.
+Write a character hesitating before opening an old letter. ||| He turned the envelope over twice, then tore the seal open with his thumb.
+Describe two old friends reuniting at a train station. ||| They spotted each other near platform four and walked over, laughing before either said a word.
+Write a character trying to stay calm during an argument. ||| She folded her arms and lowered her voice. "We can finish this once you stop shouting."
+Describe a quiet forest path at dusk. ||| The trail narrowed between damp pines as the light faded behind the ridge.
+Write a character making a risky decision. ||| He checked the map one last time, folded it into his pack, and took the steep northern route.
 Explain why sleep matters for memory. ||| Sleep helps your brain consolidate new information from the day into long-term storage.
 Describe how a mechanical keyboard works. ||| Each key sits over an individual physical switch that closes a circuit when pressed.
 Why do people enjoy cooking at home? ||| Cooking at home saves money, lets you control ingredients, and is a practical way to unwind.
@@ -5,20 +21,12 @@ What makes a good software engineer? ||| A good engineer writes clear code, debu
 Summarize the impact of the printing press. ||| The printing press lowered the cost of books and spread literacy across Europe.
 How should a beginner start learning guitar? ||| Start with basic open chords, practice ten minutes a day, and learn a few simple songs.
 Why is version control useful? ||| Version control tracks changes over time so you can revert mistakes and collaborate without overwriting work.
-Describe a walk in the forest after rain. ||| Wet pine needles stick to the path, and the air smells sharp and cold.
 What is the point of unit testing? ||| Unit tests catch regressions early and make refactoring safer.
-Why do cities build public parks? ||| Parks give residents open space to walk, exercise, and get away from traffic.
 Explain what makes coffee taste bitter. ||| Over-extraction, dark roasting, and high water temperatures pull bitter compounds from the grounds.
 How do you stay focused while working? ||| Silence notifications, pick one task at a time, and take short breaks every hour.
-What makes a movie memorable? ||| Strong characters, tight pacing, and a clear emotional arc keep a film in your head.
-Why do people still read physical books? ||| Paper books have no screen glare, no notifications, and a tactile feel many readers prefer.
 Explain the role of a database index. ||| An index stores a sorted lookup structure so the database can find rows without scanning the whole table.
 How does exercise affect mood? ||| Regular movement reduces stress hormones and improves sleep, which steadies your mood.
 Why is good documentation rare? ||| Writing clear docs takes time, and teams usually prioritize shipping features over updating manuals.
-Describe the appeal of minimalist design. ||| Minimalist design removes clutter so the main function is obvious right away.
-What is the hardest part of learning a new language? ||| Building the habit of speaking out loud before you feel ready is usually the biggest hurdle.
 Explain why backups are important. ||| Drives fail and files get deleted; a separate backup is the only reliable way to recover data.
 How do you give constructive feedback? ||| Be specific about what needs to change, explain why it matters, and keep the tone calm.
 Why do startups fail? ||| Most startups run out of cash because they build something people do not want to pay for.
-Describe what makes a good cup of tea. ||| Fresh water at the right temperature and a timed steep keep the tea balanced.
-Explain the benefit of modular code. ||| Breaking a program into small modules makes each piece easier to read, test, and replace.

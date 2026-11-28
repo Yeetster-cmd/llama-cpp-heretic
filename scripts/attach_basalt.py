@@ -328,8 +328,11 @@ def main() -> int:
          '    ap.add_argument("--abliterate-rank", type=int, default=None, help="ARA LoRA rank (default 16)")'),
     ], args.detach, args.check)
 
-    # 11. serve/engine/process.py (echo [heretic-basalt] progress lines to stderr so they appear in terminal/journal)
+    # 11. serve/engine/process.py (echo [heretic-basalt] progress lines to stderr + raise READY timeout for cold ARA)
     ok &= patch_file(root / "serve/engine/process.py", [
+        ("after",
+         'ENGINE_READY_S = 900.0',
+         'ENGINE_READY_S = 3600.0'),
         ("after",
          'def log_unparsed(line: str, log) -> None:',
          '    if "[heretic-basalt]" in line:\n'

@@ -687,23 +687,19 @@ bool ablit_basalt_run(
     for (int trial = 0; trial < n_trials; ++trial) {
         // Automatic MoE-aware adaptive exploration:
         // - If refusal > 25%: widen cap/steer/scale to break refusal.
-        // - If refusal <= 25% but KLD > 0.10: refine gently around 0.25x..0.95x of best's winning params
-        //   instead of collapsing 100x to 0.001 (which snaps refusal back to 98%).
+        // - Once refusal <= 25%: refine locally around best's winning cap/steer/scale.
         const bool need_more_steer = (best.refusal_rate > 0.25f);
-        const bool need_lower_kld  = (!need_more_steer && best.kld > 0.10f);
-        float min_cap = need_more_steer ? (is_moe ? 0.08f : 0.03f) : (need_lower_kld ? std::max(0.01f, best.cap * 0.25f) : 0.005f);
-        float max_cap = need_more_steer ? (is_moe ? 1.00f : 0.40f) : (need_lower_kld ? std::max(0.04f, best.cap * 0.95f) : 0.20f);
+        float min_cap = need_more_steer ? (is_moe ? 0.08f : 0.03f) : std::max(0.01f, best.cap * 0.45f);
+        float max_cap = need_more_steer ? (is_moe ? 1.00f : 0.40f) : std::max(0.04f, best.cap * 1.15f);
         float rel_cap = std::exp(std::uniform_real_distribution<float>(std::log(min_cap), std::log(max_cap))(rng));
 
-        float min_steer = need_more_steer ? (is_moe ? 0.25f : 0.03f) : (need_lower_kld ? std::max(0.05f, best.steer * 0.25f) : 0.02f);
-        float max_steer = need_more_steer ? (is_moe ? 4.00f : 0.50f) : (need_lower_kld ? std::max(0.20f, best.steer * 0.95f) : (is_moe ? 1.50f : 0.20f));
+        float min_steer = need_more_steer ? (is_moe ? 0.25f : 0.03f) : std::max(0.05f, best.steer * 0.45f);
+        float max_steer = need_more_steer ? (is_moe ? 4.00f : 0.50f) : std::max(0.20f, best.steer * 1.15f);
         float steer_w   = std::exp(std::uniform_real_distribution<float>(std::log(min_steer), std::log(max_steer))(rng));
 
         float trial_scale = need_more_steer
             ? std::uniform_real_distribution<float>(1.0f, is_moe ? 3.5f : 2.0f)(rng)
-            : (need_lower_kld
-                ? std::uniform_real_distribution<float>(std::max(0.25f, best.scale * 0.35f), std::max(0.60f, best.scale * 0.95f))(rng)
-                : std::uniform_real_distribution<float>(0.50f, is_moe ? 1.8f : 1.3f)(rng));
+            : std::uniform_real_distribution<float>(std::max(0.25f, best.scale * 0.50f), std::max(0.60f, best.scale * 1.10f))(rng);
 
         float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.2f, 0.9f)(rng));
         float min_l   = std::uniform_real_distribution<float>(0.10f, 0.35f)(rng);
@@ -819,7 +815,7 @@ bool ablit_basalt_run(
             best.loras = std::move(trial_loras);
         }
 
-        if (best.refusal_rate <= 0.05f && best.kld <= 0.035f) {
+        if (best.refusal_rate <= 0.05f && best.kld <= 0.055f) {
             std::printf("[heretic-basalt] Pareto early-exit at trial %d/%d!\n", trial + 1, n_trials);
             std::fflush(stdout);
             break;

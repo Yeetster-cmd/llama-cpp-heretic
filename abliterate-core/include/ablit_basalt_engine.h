@@ -25,6 +25,7 @@ bool ablit_basalt_run(
     const basalt::model::ModelDesc& desc,
     basalt::model::ModelSession& session,
     basalt::program::Tokenizer& tokenizer,
-    std::string& err);
+    std::string& err,
+    std::function<void()> reset_session = nullptr);
 
 } // namespace heretic

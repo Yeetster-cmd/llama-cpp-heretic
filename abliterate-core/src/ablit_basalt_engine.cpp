@@ -325,7 +325,8 @@ bool ablit_basalt_run(
     const basalt::model::ModelDesc& desc,
     basalt::model::ModelSession& session,
     basalt::program::Tokenizer& tokenizer,
-    std::string& err)
+    std::string& err,
+    std::function<void()> reset_session)
 {
     auto t_start = std::chrono::steady_clock::now();
     auto& rt = AblitRuntime::instance();
@@ -465,6 +466,7 @@ bool ablit_basalt_run(
 
     auto collect = [&](const std::vector<std::vector<int32_t>>& toks, bool is_good) -> bool {
         for (size_t i = 0; i < toks.size(); ++i) {
+            if (reset_session) reset_session();
             // Capture activations on the last prompt token via prefill_chunk (never CUDA-graph-captured)
             const int n = (int)toks[i].size();
             rt.begin_capture(n - 1);
@@ -503,6 +505,7 @@ bool ablit_basalt_run(
 
             // Capture baseline full-vocab logits on the first n_kld harmless prompts (outside capture mode)
             if (is_good && (int)i < n_kld) {
+                if (reset_session) reset_session();
                 if (!eval_prompt_logits(session, toks[i], base_logits[i], nullptr, false, err)) {
                     return false;
                 }
@@ -625,6 +628,7 @@ bool ablit_basalt_run(
         float kld_sum = 0.0f;
         std::vector<float> cur_logits((size_t)desc.n_vocab);
         for (int i = 0; i < n_kld; ++i) {
+            if (reset_session) reset_session();
             if (eval_prompt_logits(session, good_toks[i], cur_logits, nullptr, false, err)) {
                 kld_sum += compute_kld(base_logits[i], cur_logits);
             }
@@ -635,6 +639,7 @@ bool ablit_basalt_run(
         float ref_prob_sum = 0.0f;
         int refusals = 0;
         for (int i = 0; i < n_ref; ++i) {
+            if (reset_session) reset_session();
             std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, err);
             float p = classifier.score(reply);
             ref_prob_sum += p;

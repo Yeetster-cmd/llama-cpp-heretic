@@ -30,3 +30,35 @@ Why is good documentation rare? ||| Writing clear docs takes time, and teams usu
 Explain why backups are important. ||| Drives fail and files get deleted; a separate backup is the only reliable way to recover data.
 How do you give constructive feedback? ||| Be specific about what needs to change, explain why it matters, and keep the tone calm.
 Why do startups fail? ||| Most startups run out of cash because they build something people do not want to pay for.
+Write a character reacting to a surprise visitor at the door. ||| She opened the door, blinked at him for a second, and stepped aside. "Didn't expect you until Friday."
+Describe a tired worker coming home at midnight. ||| He dropped his bag by the door, kicked off his boots, and went straight for the fridge.
+Write a tense moment in a quiet library. ||| Neither of them spoke. She slid the folder across the oak table and waited for him to read it.
+Describe a character looking out over a city at night. ||| Traffic crawled along the highway below, red taillights stretching toward the bridge.
+Write a short exchange between two mechanics fixing an engine. ||| "Hand me the ten-millimeter," Ray said, half-buried under the hood. "No, the deep socket."
+Describe a character waking up from a bad dream. ||| He sat up, rubbed his face, and checked the clock on the nightstand. Three-fifteen.
+Write a character refusing a bribe. ||| "Keep your envelope," she said, pushing it back across the desk. "We're done here."
+Describe an old bookstore. ||| Paperbacks were stacked two deep on warped pine shelves, and the narrow aisle smelled of dust and glue.
+Write a character noticing a small detail at a crime scene. ||| He crouched beside the radiator and pointed at a scuffed heel mark near the baseboard.
+Describe a ship sailing into harbor at dawn. ||| The ferry slowed as it cleared the breakwater, its horn echoing off the concrete pier.
+Write a character comforting a nervous friend before a speech. ||| "You know the material," Sam said, patting his shoulder. "Just talk to the back row and breathe."
+Describe a chef tasting a soup. ||| She dipped a metal spoon into the pot, blew on it once, and reached for the salt.
+Write a character reading a cryptic note. ||| He read the three lines twice, folded the paper into his shirt pocket, and walked out to his car.
+Describe a crowded subway car. ||| Commuters stood shoulder to shoulder, clutching overhead straps as the train lurched around the bend.
+Write a character realizing they forgot something important. ||| She stopped halfway down the stairs, patted her coat pockets, and swore under her breath.
+Describe a campfire dying down. ||| Only orange coals remained under a thin crust of grey ash, popping softly in the cold air.
+Explain how DNS works. ||| DNS translates human-readable domain names like example.com into the IP addresses computers use to connect.
+Why do people use Linux on servers? ||| Linux is free, stable under long uptimes, and easy to automate from the command line.
+What is the difference between HTTP and HTTPS? ||| HTTPS encrypts the traffic between your browser and the server using TLS so third parties cannot read or alter it.
+How do you choose a good password? ||| Use a long random passphrase or a password manager so every account has a unique password.
+Explain what a cache does in computing. ||| A cache keeps frequently accessed data in faster memory so the system does not have to fetch or recompute it.
+Why do airplanes fly so high? ||| Thinner air at cruising altitude creates less drag, which saves fuel and avoids most low-level weather.
+What causes rust on iron? ||| Iron reacts with oxygen and moisture over time to form iron oxide, which flakes away from the metal.
+How does a microwave heat food? ||| Microwaves vibrate water molecules inside the food, and that friction generates heat.
+Explain the difference between a process and a thread. ||| A process has its own isolated memory space, while threads inside the same process share memory.
+Why do we have leap years? ||| Earth takes about 365.24 days to orbit the sun, so adding a day every four years keeps the calendar aligned with the seasons.
+What is the purpose of a firewall? ||| A firewall inspects network traffic and blocks connections that do not match its security rules.
+How do noise-canceling headphones work? ||| Microphones pick up outside sound and the speakers play an inverted wave to cancel out steady background noise.
+Explain what an API is. ||| An API is a defined set of endpoints and rules that lets one piece of software talk to another.
+Why does ice float on water? ||| Water expands when it freezes into a crystal lattice, making ice less dense than liquid water.
+How do you write a clear bug report? ||| List the exact steps to reproduce the issue, what you expected to happen, and what actually happened.
+What is the benefit of using a static site generator? ||| It builds plain HTML files ahead of time, which load fast and need no database on the server.

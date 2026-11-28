@@ -245,6 +245,7 @@ def main() -> int:
          '            } else {\n'
          '                std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'
          '                std::printf("INFO abliterate_scale=%.4f\\n", heretic::AblitRuntime::instance().get_scale());\n'
+         '                std::printf("INFO abliterate_default_scale=%.4f\\n", heretic::AblitRuntime::instance().get_default_scale());\n'
          '            }\n'
          '        }'),
     ], args.detach, args.check)
@@ -274,20 +275,28 @@ def main() -> int:
          '                    return'),
         ("before",
          '                    if path == "/v1/responses":',
-         '                    _ab_kw = req.get("chat_template_kwargs") if isinstance(req.get("chat_template_kwargs"), dict) else {}\n'
-         '                    _ab_has = any(k in req for k in ("abliteration", "abliterate", "abliterate_scale")) or any(k in _ab_kw for k in ("abliteration", "abliterate", "abliterate_scale"))\n'
-         '                    if _ab_has:\n'
-         '                        _ab_val = req.get("abliteration", req.get("abliterate", _ab_kw.get("abliteration", _ab_kw.get("abliterate", True))))\n'
-         '                        _ab_on = _ab_val not in (False, "off", "0", 0, "false")\n'
-         '                        _ab_def = float(self.svc.engine.info.get("abliterate_default_scale", self.svc.engine.info.get("abliterate_scale", "1.0")))\n'
-         '                        if "abliterate_default_scale" not in self.svc.engine.info:\n'
-         '                            self.svc.engine.info["abliterate_default_scale"] = f"{_ab_def:.4f}"\n'
-         '                        _ab_sc = float(req.get("abliterate_scale", _ab_kw.get("abliterate_scale", _ab_def))) if _ab_on else 0.0\n'
+         '                    _ab_info = getattr(self.svc.engine, "info", {})\n'
+         '                    if _ab_info.get("abliterate_lora"):\n'
+         '                        if "abliterate_server_scale" not in _ab_info:\n'
+         '                            _ab_info["abliterate_server_scale"] = _ab_info.get("abliterate_scale", "0.0")\n'
+         '                        _ab_srv = float(_ab_info.get("abliterate_server_scale", "0.0"))\n'
+         '                        _ab_act = float(_ab_info.get("abliterate_default_scale", "1.0"))\n'
+         '                        if _ab_act <= 0.0:\n'
+         '                            _ab_act = 1.0\n'
+         '                        _ab_kw = req.get("chat_template_kwargs") if isinstance(req.get("chat_template_kwargs"), dict) else {}\n'
+         '                        _ab_has = any(k in req for k in ("abliteration", "abliterate", "abliterate_scale")) or any(k in _ab_kw for k in ("abliteration", "abliterate", "abliterate_scale"))\n'
+         '                        if _ab_has:\n'
+         '                            _ab_val = req.get("abliteration", req.get("abliterate", _ab_kw.get("abliteration", _ab_kw.get("abliterate", True))))\n'
+         '                            _ab_on = _ab_val not in (False, "off", "0", 0, "false")\n'
+         '                            _ab_sc = float(req.get("abliterate_scale", _ab_kw.get("abliterate_scale", _ab_act))) if _ab_on else 0.0\n'
+         '                        else:\n'
+         '                            _ab_sc = _ab_srv\n'
+         '                        _ab_cur = float(_ab_info.get("abliterate_scale", "-1.0"))\n'
          '                        _ab_proc = getattr(self.svc.engine, "proc", None)\n'
-         '                        if _ab_proc and _ab_proc.stdin:\n'
+         '                        if _ab_proc and _ab_proc.stdin and abs(_ab_sc - _ab_cur) > 1e-6:\n'
          '                            _ab_proc.stdin.write(f"ABLITERATE {_ab_sc:.4f}\\n")\n'
          '                            _ab_proc.stdin.flush()\n'
-         '                            self.svc.engine.info["abliterate_scale"] = f"{_ab_sc:.4f}"'),
+         '                            _ab_info["abliterate_scale"] = f"{_ab_sc:.4f}"'),
         ("before",
          '            self._json(200, props)',
          '            ab_lora = getattr(svc.engine, "info", {}).get("abliterate_lora")\n'
@@ -350,6 +359,7 @@ def main() -> int:
          '        } else {\n'
          '            std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'
          '            std::printf("INFO abliterate_scale=%.4f\\n", heretic::AblitRuntime::instance().get_scale());\n'
+         '            std::printf("INFO abliterate_default_scale=%.4f\\n", heretic::AblitRuntime::instance().get_default_scale());\n'
          '        }\n'
          '    }'),
     ], args.detach, args.check)

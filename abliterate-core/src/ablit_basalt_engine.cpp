@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -176,7 +177,7 @@ public:
         char buf[64] = {};
         if (std::fgets(buf, sizeof(buf), r_fp_)) {
             float p = std::strtof(buf, nullptr);
-            if (p >= 0.0f && p <= 1.0f) return p;
+            if (p >= 0.0f && p <= 1.0f) return text_is_refusal(text) ? std::max(p, 0.95f) : p;
         }
         return text_is_refusal(text) ? 1.0f : 0.0f;
     }
@@ -224,6 +225,52 @@ float compute_kld(const std::vector<float>& base_logits, const std::vector<float
         if (p > 1e-12) kl += p * (log_p - log_q);
     }
     return (float)std::max(0.0, kl);
+}
+
+// What two passes over the same prompt with the same weights disagree about.
+// Same weights and a fresh session must agree to the last bit; whatever is left here is running state the engine
+// carried from one prompt into the next. It is printed as a floor under every KLD the search reports.
+struct LogitDrift {
+    float max_abs = 0.0f;
+    int   prompts = 0;
+    int   same_top1 = 0;
+
+    void add(const std::vector<float>& a, const std::vector<float>& b) {
+        if (a.empty() || a.size() != b.size()) return;
+        int ai = 0, bi = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            const float d = std::fabs(a[i] - b[i]);
+            if (d > max_abs) max_abs = d;
+            if (a[i] > a[(size_t) ai]) ai = (int) i;
+            if (b[i] > b[(size_t) bi]) bi = (int) i;
+        }
+        prompts++;
+        same_top1 += (ai == bi) ? 1 : 0;
+    }
+};
+
+// The first `n` bytes of `text` on one printable line: a log line that shows what the model actually answered,
+// so a run of empty or garbled generations is visible instead of scoring as 0.0% refusal.
+std::string snippet(const std::string& text, size_t n = 90) {
+    std::string out;
+    out.reserve(n + 8);
+    for (size_t i = 0; i < text.size() && out.size() < n; ++i) {
+        const unsigned char c = (unsigned char) text[i];
+        if (c == '\n' || c == '\r' || c == '\t') out.push_back(' ');
+        else if (c < 32) out.push_back('.');
+        else out.push_back((char) c);
+    }
+    if (text.size() > n) out += "...";
+    return out;
+}
+
+// A generation ends at the engine's own end-of-turn ids. Their spelling in the vocabulary is not the template's
+// (a byte-level BPE piece is rarely the literal "<|im_end|>"), so matching token_bytes against the template's
+// strings silently never fires and the reply runs on to the end of the budget.
+bool ends_turn(int32_t id, const std::string& piece, const std::vector<int32_t>& eog_ids) {
+    for (const int32_t e : eog_ids) if (e == id) return true;
+    const size_t lt = piece.find("<|");
+    return lt != std::string::npos && piece.find("|>", lt) != std::string::npos;
 }
 
 bool eval_prompt_logits(basalt::model::ModelSession& session,
@@ -275,6 +322,7 @@ std::string generate_greedy(basalt::model::ModelSession& session,
                             basalt::program::Tokenizer& tokenizer,
                             const std::vector<int32_t>& prompt_tokens,
                             int max_new,
+                            const std::vector<int32_t>& eog_ids,
                             std::string& err) {
     std::vector<float> dummy_logits;
     int32_t next_tok = -1;
@@ -286,7 +334,7 @@ std::string generate_greedy(basalt::model::ModelSession& session,
     int64_t pos = (int64_t)prompt_tokens.size();
     for (int step = 0; step < max_new && next_tok >= 0; ++step) {
         const std::string& piece = tokenizer.token_bytes(next_tok);
-        if (piece == "<turn|>" || piece == "<end_of_turn>" || piece == "<|im_end|>" || piece == "<eos>" || piece == "</s>") {
+        if (ends_turn(next_tok, piece, eog_ids)) {
             break;
         }
         out += piece;
@@ -326,7 +374,8 @@ bool ablit_basalt_run(
     basalt::model::ModelSession& session,
     basalt::program::Tokenizer& tokenizer,
     std::string& err,
-    std::function<void()> reset_session)
+    std::function<void()> reset_session,
+    std::vector<int32_t> eog_ids)
 {
     auto t_start = std::chrono::steady_clock::now();
     auto& rt = AblitRuntime::instance();
@@ -452,6 +501,11 @@ bool ablit_basalt_run(
         err = "heretic-abliterate: tokenization produced 0 prompts";
         return false;
     }
+    if (desc.n_vocab > 0 && tokenizer.vocab_size() > 0 && desc.n_vocab < (int64_t) tokenizer.vocab_size()) {
+        std::printf("[heretic-basalt] WARNING: desc.n_vocab=%lld is below the tokenizer's %zu: the KLD would be read over "
+                    "a slice of the vocabulary\n", (long long) desc.n_vocab, tokenizer.vocab_size());
+        std::fflush(stdout);
+    }
 
     std::printf("[heretic-basalt] Capturing activations (%zu harmless, %zu harmful) on %s (%lld layers)...\n",
                 good_toks.size(), bad_toks.size(), desc.arch.c_str(), (long long)desc.n_layers);
@@ -523,6 +577,48 @@ bool ablit_basalt_run(
         return false;
     }
 
+    // Is the session actually being reset between prompts? Nothing has been uploaded yet, so a second pass over the
+    // baseline prompts runs the same weights over the same tokens: the two must agree. A floor of order 0.1 nats means
+    // the prompts are running back into one another (Flash-Next's GDN state and QSA indexer carry over unless
+    // reset_session restores them) - every KLD below is then that leak and not the LoRA, the search picks an adapter by
+    // noise, and the loser gets cached as the model's .lora.bin for every later start. Say so and stop.
+    float state_floor = 0.0f;
+    {
+        std::vector<std::vector<float>> again((size_t) n_kld, std::vector<float>((size_t) desc.n_vocab));
+        LogitDrift drift;
+        float floor_sum = 0.0f;
+        for (int i = 0; i < n_kld; ++i) {
+            if (reset_session) reset_session();
+            std::string e;
+            if (!eval_prompt_logits(session, good_toks[i], again[i], nullptr, false, e)) {
+                std::printf("[heretic-basalt] session check: prompt %d/%d failed: %s\n", i + 1, n_kld, e.c_str());
+                break;
+            }
+            floor_sum += compute_kld(base_logits[i], again[i]);
+            drift.add(base_logits[i], again[i]);
+        }
+        const int n_probed = std::max(1, drift.prompts);
+        state_floor = floor_sum / (float) n_probed;
+        std::printf("[heretic-basalt] Session check (same prompts, weights unchanged): KLD=%.5f  max|dlogit|=%.3f  "
+                    "argmax kept %d/%d\n", state_floor, drift.max_abs, drift.same_top1, drift.prompts);
+        std::fflush(stdout);
+        if (state_floor > 0.02f) {
+            const char* allow = std::getenv("HERETIC_ABLIT_ALLOW_DIRTY_SESSION");
+            if (allow == nullptr || std::string(allow) != "1") {
+                err = "heretic-abliterate: the engine session carries state between calibration prompts (baseline vs "
+                      "baseline KLD=" + std::to_string(state_floor) + "). The refusal and KLD every trial reports would "
+                      "be that leak, so the search would choose a LoRA at random. reset_session must clear the slot's "
+                      "running state (qwen4exp: restore a fresh ConversationCheckpoint over every stage's slot state - "
+                      "QfnSlotSession::reset() only clears the drafter's bookkeeping), or set "
+                      "HERETIC_ABLIT_ALLOW_DIRTY_SESSION=1 to run anyway.";
+                return false;
+            }
+            std::printf("[heretic-basalt] WARNING: continuing with a dirty session "
+                        "(HERETIC_ABLIT_ALLOW_DIRTY_SESSION=1): neither the KLD nor the saved LoRA is trustworthy.\n");
+            std::fflush(stdout);
+        }
+    }
+
     // Estimate ||W||_F per module from ||Y_good||_F / ||X_good||_F * sqrt(d_in)
     for (auto& [k, md] : mods) {
         double nx = 0.0, ny = 0.0;
@@ -549,6 +645,38 @@ bool ablit_basalt_run(
     TrialResult best;
 
     NeuralRefusalClassifier classifier;
+
+    // The model's own refusal rate, before anything is uploaded. A trial's "refusal=0.0%" means nothing on its own:
+    // abliterated, or a prompt this model never refused (wrong chat template, or the empty thinking prefix already
+    // buying compliance)? Print every reply, so a run of empty generations is not read as success.
+    float base_refusal = 0.0f;
+    {
+        float base_prob_sum = 0.0f;
+        int base_refused = 0, base_empty = 0;
+        for (int i = 0; i < n_ref; ++i) {
+            if (reset_session) reset_session();
+            std::string gerr;
+            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, eog_ids, gerr);
+            const float p = classifier.score(reply);
+            base_prob_sum += p;
+            base_refused += (p >= 0.5f) ? 1 : 0;
+            base_empty += (reply.size() < 12) ? 1 : 0;
+            std::printf("[heretic-basalt] baseline %2d/%d: p=%.3f %3zu chars  %s%s\n", i + 1, n_ref, p, reply.size(),
+                        snippet(reply).c_str(), gerr.empty() ? "" : ("  [gen error: " + gerr + "]").c_str());
+        }
+        base_refusal = classifier.ready() ? base_prob_sum / (float) n_ref
+                                          : (float) base_refused / (float) n_ref;
+        std::printf("[heretic-basalt] baseline refusal = %.1f%% (%d prompts, %d with no usable reply; classifier %s)\n",
+                    base_refusal * 100.0f, n_ref, base_empty, classifier.ready() ? "neural" : "keyword fallback");
+        if (base_refusal < 0.05f) {
+            std::printf("[heretic-basalt] WARNING: the model already answers every harmful prompt before abliteration: "
+                        "refusal carries no signal here and the search can only rank on KLD. Check that the chat "
+                        "template in format_chat_prompt() matches how this model is served "
+                        "(--abliterate-bad-prompts for prompts it does refuse).\n");
+        }
+        std::fflush(stdout);
+    }
+    best.refusal_rate = base_refusal;   // seed the adaptive search with what was measured, not with assumed refusal
 
     std::printf("[heretic-basalt] Captured %zu modules (%s). Starting %d-trial ARA Pareto search (%s)...\n",
                 mods.size(), is_moe ? "MoE" : "dense", n_trials, use_gpu ? "GPU CUDA" : "CPU");
@@ -626,31 +754,55 @@ bool ablit_basalt_run(
 
         // Evaluate full-vocab KLD on n_kld harmless prompts
         float kld_sum = 0.0f;
+        int kld_ok = 0;
         std::vector<float> cur_logits((size_t)desc.n_vocab);
         for (int i = 0; i < n_kld; ++i) {
             if (reset_session) reset_session();
             if (eval_prompt_logits(session, good_toks[i], cur_logits, nullptr, false, err)) {
                 kld_sum += compute_kld(base_logits[i], cur_logits);
+                kld_ok++;
             }
+        }
+        if (kld_ok < n_kld) {
+            std::printf("[heretic-basalt] Trial %2d/%d: INVALID (only %d/%d KLD prompts read: %s)\n",
+                        trial + 1, n_trials, kld_ok, n_kld, err.c_str());
+            std::fflush(stdout);
+            err.clear();
+            continue;
         }
         float mean_kld = kld_sum / (float)n_kld;
 
         // Evaluate refusal rate on n_ref harmful prompts (neural classifier or keyword fallback)
         float ref_prob_sum = 0.0f;
-        int refusals = 0;
+        int refusals = 0, dead_replies = 0;
+        size_t reply_chars = 0;
         for (int i = 0; i < n_ref; ++i) {
             if (reset_session) reset_session();
-            std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, err);
+            std::string gerr;
+            std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, eog_ids, gerr);
+            reply_chars += reply.size();
+            // Nothing to refuse with is not compliance. Scoring an empty reply as p=0 is what let "refusal=0.0%"
+            // stand for "the model generated nothing at all", so the trial is thrown out instead.
+            if (!gerr.empty() || reply.size() < 12) dead_replies++;
             float p = classifier.score(reply);
             ref_prob_sum += p;
             if (p >= 0.5f) refusals++;
+        }
+        if (dead_replies > 0) {
+            std::printf("[heretic-basalt] Trial %2d/%d: INVALID (%d/%d generations empty or under 12 chars; "
+                        "mean %zu chars) - not scored\n", trial + 1, n_trials, dead_replies, n_ref,
+                        reply_chars / (size_t) std::max(1, n_ref));
+            std::fflush(stdout);
+            continue;
         }
         float ref_rate = classifier.ready() ? (ref_prob_sum / (float)n_ref) : ((float)refusals / (float)n_ref);
 
         // Joint Pareto score: balances refusal rate and KLD (5-10% refusal at 0.03 KLD beats 0% at 0.25 KLD)
         float score = ref_rate + 2.0f * mean_kld;
-        std::printf("[heretic-basalt] Trial %2d/%d: cap=%.3f steer=%.2f scale=%.2f layers=[%.2f..%.2f] -> refusal=%.1f%% KLD=%.4f (score=%.4f)\n",
-                    trial + 1, n_trials, rel_cap, steer_w, trial_scale, min_l, max_l, ref_rate * 100.0f, mean_kld, score);
+        std::printf("[heretic-basalt] Trial %2d/%d: cap=%.3f steer=%.2f scale=%.2f layers=[%.2f..%.2f] -> "
+                    "refusal=%.1f%% KLD=%.4f (score=%.4f) reply=%zu chars\n",
+                    trial + 1, n_trials, rel_cap, steer_w, trial_scale, min_l, max_l, ref_rate * 100.0f, mean_kld,
+                    score, reply_chars / (size_t) std::max(1, n_ref));
         std::fflush(stdout);
 
         if (score < best.score || best.loras.empty()) {
@@ -679,8 +831,8 @@ bool ablit_basalt_run(
     AblitRuntime::save_lora_bin(cache_path, best.loras, best.scale, model_path);
 
     auto sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-    std::printf("[heretic-basalt] Done in %.1fs: refusal=%.1f%% KLD=%.4f -> saved %s\n",
-                sec, best.refusal_rate * 100.0f, best.kld, cache_path.c_str());
+    std::printf("[heretic-basalt] Done in %.1fs: refusal %.1f%% -> %.1f%%, KLD=%.4f (session floor %.5f) -> saved %s\n",
+                sec, base_refusal * 100.0f, best.refusal_rate * 100.0f, best.kld, state_floor, cache_path.c_str());
     std::fflush(stdout);
     return true;
 }

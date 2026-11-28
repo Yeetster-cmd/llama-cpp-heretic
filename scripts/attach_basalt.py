@@ -248,14 +248,69 @@ def main() -> int:
          '        }'),
     ], args.detach, args.check)
 
-    # 9. serve/handler.py (report abliteration in /props)
+    # 9. serve/handler.py (/props + GET/POST /abliterate + per-request abliteration toggle)
     ok &= patch_file(root / "serve/handler.py", [
         ("after",
-         'props["basalt"] = {"version": str(version) if version else None,',
+         '            elif path == "/props":\n                if self._authorized():\n                    self._props()',
+         '            elif path == "/abliterate":\n'
+         '                if self._authorized():\n'
+         '                    svc = router.shown()\n'
+         '                    info = getattr(svc.engine, "info", {}) if svc else {}\n'
+         '                    sc = float(info.get("abliterate_scale", "0.0"))\n'
+         '                    self._json(200, {"enabled": sc != 0.0, "scale": sc, "lora_path": info.get("abliterate_lora", "")})'),
+        ("before",
+         '                if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):',
+         '                if path == "/abliterate":\n'
+         '                    sc = float(req.get("scale", 1.0 if req.get("enabled", True) else 0.0))\n'
+         '                    if req.get("enabled") is False:\n'
+         '                        sc = 0.0\n'
+         '                    proc = getattr(self.svc.engine, "proc", None)\n'
+         '                    if proc and proc.stdin:\n'
+         '                        proc.stdin.write(f"ABLITERATE {sc:.4f}\\n")\n'
+         '                        proc.stdin.flush()\n'
+         '                        self.svc.engine.info["abliterate_scale"] = f"{sc:.4f}"\n'
+         '                    self._json(200, {"enabled": sc != 0.0, "scale": sc, "lora_path": self.svc.engine.info.get("abliterate_lora", "")})\n'
+         '                    return'),
+        ("before",
+         '                    if path == "/v1/responses":',
+         '                    if any(k in req for k in ("abliteration", "abliterate", "abliterate_scale")):\n'
+         '                        ab_val = req.get("abliteration", req.get("abliterate", True))\n'
+         '                        ab_on = ab_val not in (False, "off", "0", 0, "false")\n'
+         '                        ab_sc = float(req.get("abliterate_scale", 1.0)) if ab_on else 0.0\n'
+         '                        proc = getattr(self.svc.engine, "proc", None)\n'
+         '                        if proc and proc.stdin:\n'
+         '                            proc.stdin.write(f"ABLITERATE {ab_sc:.4f}\\n")\n'
+         '                            proc.stdin.flush()\n'
+         '                            self.svc.engine.info["abliterate_scale"] = f"{ab_sc:.4f}"'),
+        ("before",
+         '            self._json(200, props)',
          '            ab_lora = getattr(svc.engine, "info", {}).get("abliterate_lora")\n'
          '            if ab_lora:\n'
          '                ab_scale = float(getattr(svc.engine, "info", {}).get("abliterate_scale", "1.0"))\n'
          '                props["abliteration"] = {"enabled": ab_scale != 0.0, "scale": ab_scale, "lora_path": ab_lora}'),
+    ], args.detach, args.check)
+
+    # 10. serve/config.py (CLI + basalt_config.json passthrough for --abliterate*)
+    ok &= patch_file(root / "serve/config.py", [
+        ("after",
+         '    if not a.kv_pool:   # every slot\'s KV its own, fixed at start at the whole --max-context\n        (cli_words if a_cli.kv_pool is False else file_words).extend(["--kv-pool", "off"])',
+         '    if getattr(a, "abliterate", None):\n'
+         '        (cli_words if getattr(a_cli, "abliterate", None) else file_words).extend(["--abliterate", str(a.abliterate)])\n'
+         '    for _k, _flag in (("abliterate_trials", "--abliterate-trials"), ("abliterate_device", "--abliterate-device"),\n'
+         '                      ("abliterate_lora", "--abliterate-lora"), ("abliterate_scale", "--abliterate-scale"),\n'
+         '                      ("abliterate_prompts", "--abliterate-prompts"), ("abliterate_rank", "--abliterate-rank")):\n'
+         '        _v = getattr(a, _k, None)\n'
+         '        if _v is not None:\n'
+         '            (cli_words if getattr(a_cli, _k, None) is not None else file_words).extend([_flag, str(_v)])'),
+        ("before",
+         '    ap.add_argument("--kv-pool", action=argparse.BooleanOptionalAction, default=True,',
+         '    ap.add_argument("--abliterate", "--abliteration", dest="abliterate", default=None, help="Heretic ARA abliteration: on or off")\n'
+         '    ap.add_argument("--abliterate-trials", type=int, default=None, help="ARA Pareto search trials (default 50)")\n'
+         '    ap.add_argument("--abliterate-device", default=None, help="ARA optimizer device: gpu or cpu")\n'
+         '    ap.add_argument("--abliterate-lora", default=None, help="Explicit ARA .lora.bin cache path")\n'
+         '    ap.add_argument("--abliterate-scale", type=float, default=None, help="Runtime ARA LoRA scale")\n'
+         '    ap.add_argument("--abliterate-prompts", type=int, default=None, help="Calibration prompt pairs (default 32)")\n'
+         '    ap.add_argument("--abliterate-rank", type=int, default=None, help="ARA LoRA rank (default 16)")'),
     ], args.detach, args.check)
 
     return 0 if ok else 1

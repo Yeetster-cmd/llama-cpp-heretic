@@ -313,6 +313,15 @@ def main() -> int:
          '    ap.add_argument("--abliterate-rank", type=int, default=None, help="ARA LoRA rank (default 16)")'),
     ], args.detach, args.check)
 
+    # 11. serve/engine/process.py (echo [heretic-basalt] progress lines to stderr so they appear in terminal/journal)
+    ok &= patch_file(root / "serve/engine/process.py", [
+        ("after",
+         'def log_unparsed(line: str, log) -> None:',
+         '    if "[heretic-basalt]" in line:\n'
+         '        sys.stderr.write(line.rstrip() + "\\n")\n'
+         '        sys.stderr.flush()'),
+    ], args.detach, args.check)
+
     return 0 if ok else 1
 
 

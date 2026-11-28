@@ -58,10 +58,11 @@ std::string find_dataset_file(const std::string& explicit_path, const std::strin
 
 std::string format_chat_prompt(const std::string& arch, const std::string& user_msg) {
     if (arch.find("gemma") != std::string::npos) {
-        return "<start_of_turn>user\n" + user_msg + "<end_of_turn>\n<start_of_turn>model\n";
+        // Gemma 4 dialect with empty thought channel so refusal/compliance appears at token 1
+        return "<bos><|turn>user\n" + user_msg + "<turn|>\n<|turn>model\n<|channel>thought\n<channel|>";
     }
-    // Qwen / ChatML default
-    return "<|im_start|>user\n" + user_msg + "<|im_end|>\n<|im_start|>assistant\n";
+    // Qwen3.8 / ChatML with empty thinking block
+    return "<|im_start|>user\n" + user_msg + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
 }
 
 uint64_t fnv1a_str(const std::string& s, uint64_t h = 14695981039346656037ull) {
@@ -82,7 +83,7 @@ std::string make_cache_path(const common_abliteration_params& params,
     if (stem.empty()) stem = desc.arch.empty() ? "model" : desc.arch;
 
     std::ostringstream key;
-    key << model_path << "|" << desc.arch << "|" << desc.n_layers << "|" << desc.n_embd
+    key << "v2|" << model_path << "|" << desc.arch << "|" << desc.n_layers << "|" << desc.n_embd
         << "|t=" << params.trials << "|g=" << n_good << "|b=" << n_bad
         << "|r=" << params.lora_rank;
     uint64_t h = fnv1a_str(key.str());
@@ -282,7 +283,7 @@ std::string generate_greedy(basalt::model::ModelSession& session,
     int64_t pos = (int64_t)prompt_tokens.size();
     for (int step = 0; step < max_new && next_tok >= 0; ++step) {
         const std::string& piece = tokenizer.token_bytes(next_tok);
-        if (piece == "<end_of_turn>" || piece == "<|im_end|>" || piece == "<eos>" || piece == "</s>") {
+        if (piece == "<turn|>" || piece == "<end_of_turn>" || piece == "<|im_end|>" || piece == "<eos>" || piece == "</s>") {
             break;
         }
         out += piece;

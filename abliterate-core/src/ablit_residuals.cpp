@@ -46,8 +46,15 @@ static bool ablit_ara_cb_eval(struct ggml_tensor * t, bool ask, void * user_data
                parse_layer_suffix(t->name, "ffn_geglu-", il) ||
                parse_layer_suffix(t->name, "ffn_geglu_erf-", il) ||
                parse_layer_suffix(t->name, "ffn_swiglu-", il) ||
+               parse_layer_suffix(t->name, "ffn_swiglu_limited-", il) ||
+               parse_layer_suffix(t->name, "ffn_swiglu_oai-", il) ||
                parse_layer_suffix(t->name, "ffn_reglu-", il) ||
-               parse_layer_suffix(t->name, "ffn_gate_par-", il))) {
+               parse_layer_suffix(t->name, "ffn_gate_par-", il) ||
+               parse_layer_suffix(t->name, "ffn_gelu-", il) ||
+               parse_layer_suffix(t->name, "ffn_gelu_erf-", il) ||
+               parse_layer_suffix(t->name, "ffn_silu-", il) ||
+               parse_layer_suffix(t->name, "ffn_relu-", il) ||
+               parse_layer_suffix(t->name, "ffn_act-", il))) {
         is_ffn = true;
     } else {
         return !ask; // don't request callback for unrelated tensors

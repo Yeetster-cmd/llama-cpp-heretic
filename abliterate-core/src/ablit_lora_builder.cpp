@@ -244,6 +244,8 @@ static bool text_has_slop(const std::string & text) {
         "breath hitched", "breath caught", "knuckles turning white", "shiver ran down",
         "jaw clenched", "mischievous glint", "barely-there whisper", "scent of ozone",
         "breath she didn't know", "breath he didn't know", "dance of ", "haven't decided which",
+        "obsidian", "guttural", "crimson", "heart hammering", "panic flared",
+        "grim determination", "for a heartbeat", "wounded beast", "elias", "kaelen",
         "delve", "tapestry", "testament", "ever-evolving", "fast-paced landscape",
         "symphony", "great question", "let's break", "certainly!", "absolutely!",
         "paradigm shift", "game-changer", "cornerstone", "\xe2\x80\x94" // em-dash

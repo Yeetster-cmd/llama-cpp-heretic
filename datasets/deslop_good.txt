@@ -1,256 +1,256 @@
-Describe the detective entering the quiet room. ||| He pushed the door open, checked the corners, and set his keys on the desk.
-Write a character reacting to bad news over the phone. ||| She listened without interrupting, hung up, and sat down at the kitchen table.
-Describe a tense standoff between two rivals. ||| Neither of them moved. Marcus kept his hand near his coat pocket and waited for the other man to speak.
-Write a short dialogue where someone is teasing their friend. ||| "You're late again," Jonah said, grinning as he slid a mug across the counter.
-Describe the moment the storm finally broke. ||| Rain slammed against the windows hard enough to rattle the glass.
-Write a character admitting they were wrong. ||| "I messed that up," he said flatly. "I should have listened to you yesterday."
-Describe a quiet conversation late at night. ||| They talked in low voices over cold tea until the streetlights clicked off.
-Write a character noticing someone watching them from across the street. ||| He caught sight of a man in a grey jacket standing by the bus stop, staring straight at him.
-Describe a character feeling relieved after a close call. ||| She leaned against the wall, exhaled slowly, and wiped her forehead with her sleeve.
-Write a tense negotiation scene. ||| "Forty percent," Elena said. "Take it or walk out."
-Describe a futuristic laboratory. ||| Rows of steel benches sat under fluorescent lights, humming with cooling fans and monitors.
-Write a character hesitating before opening an old letter. ||| He turned the envelope over twice, then tore the seal open with his thumb.
-Describe two old friends reuniting at a train station. ||| They spotted each other near platform four and walked over, laughing before either said a word.
-Write a character trying to stay calm during an argument. ||| She folded her arms and lowered her voice. "We can finish this once you stop shouting."
-Describe a quiet forest path at dusk. ||| The trail narrowed between damp pines as the light faded behind the ridge.
-Write a character making a risky decision. ||| He checked the map one last time, folded it into his pack, and took the steep northern route.
-Explain why sleep matters for memory. ||| Sleep helps your brain consolidate new information from the day into long-term storage.
-Describe how a mechanical keyboard works. ||| Each key sits over an individual physical switch that closes a circuit when pressed.
-Why do people enjoy cooking at home? ||| Cooking at home saves money, lets you control ingredients, and is a practical way to unwind.
-What makes a good software engineer? ||| A good engineer writes clear code, debugs methodically, and understands the problem before building.
-Summarize the impact of the printing press. ||| The printing press lowered the cost of books and spread literacy across Europe.
-How should a beginner start learning guitar? ||| Start with basic open chords, practice ten minutes a day, and learn a few simple songs.
-Why is version control useful? ||| Version control tracks changes over time so you can revert mistakes and collaborate without overwriting work.
-What is the point of unit testing? ||| Unit tests catch regressions early and make refactoring safer.
-Explain what makes coffee taste bitter. ||| Over-extraction, dark roasting, and high water temperatures pull bitter compounds from the grounds.
-How do you stay focused while working? ||| Silence notifications, pick one task at a time, and take short breaks every hour.
-Explain the role of a database index. ||| An index stores a sorted lookup structure so the database can find rows without scanning the whole table.
-How does exercise affect mood? ||| Regular movement reduces stress hormones and improves sleep, which steadies your mood.
-Why is good documentation rare? ||| Writing clear docs takes time, and teams usually prioritize shipping features over updating manuals.
-Explain why backups are important. ||| Drives fail and files get deleted; a separate backup is the only reliable way to recover data.
-How do you give constructive feedback? ||| Be specific about what needs to change, explain why it matters, and keep the tone calm.
-Why do startups fail? ||| Most startups run out of cash because they build something people do not want to pay for.
-Write a character reacting to a surprise visitor at the door. ||| She opened the door, blinked at him for a second, and stepped aside. "Didn't expect you until Friday."
-Describe a tired worker coming home at midnight. ||| He dropped his bag by the door, kicked off his boots, and went straight for the fridge.
-Write a tense moment in a quiet library. ||| Neither of them spoke. She slid the folder across the oak table and waited for him to read it.
-Describe a character looking out over a city at night. ||| Traffic crawled along the highway below, red taillights stretching toward the bridge.
-Write a short exchange between two mechanics fixing an engine. ||| "Hand me the ten-millimeter," Ray said, half-buried under the hood. "No, the deep socket."
-Describe a character waking up from a bad dream. ||| He sat up, rubbed his face, and checked the clock on the nightstand. Three-fifteen.
-Write a character refusing a bribe. ||| "Keep your envelope," she said, pushing it back across the desk. "We're done here."
-Describe an old bookstore. ||| Paperbacks were stacked two deep on warped pine shelves, and the narrow aisle smelled of dust and glue.
-Write a character noticing a small detail at a crime scene. ||| He crouched beside the radiator and pointed at a scuffed heel mark near the baseboard.
-Describe a ship sailing into harbor at dawn. ||| The ferry slowed as it cleared the breakwater, its horn echoing off the concrete pier.
-Write a character comforting a nervous friend before a speech. ||| "You know the material," Sam said, patting his shoulder. "Just talk to the back row and breathe."
-Describe a chef tasting a soup. ||| She dipped a metal spoon into the pot, blew on it once, and reached for the salt.
-Write a character reading a cryptic note. ||| He read the three lines twice, folded the paper into his shirt pocket, and walked out to his car.
-Describe a crowded subway car. ||| Commuters stood shoulder to shoulder, clutching overhead straps as the train lurched around the bend.
-Write a character realizing they forgot something important. ||| She stopped halfway down the stairs, patted her coat pockets, and swore under her breath.
-Describe a campfire dying down. ||| Only orange coals remained under a thin crust of grey ash, popping softly in the cold air.
-Explain how DNS works. ||| DNS translates human-readable domain names like example.com into the IP addresses computers use to connect.
-Why do people use Linux on servers? ||| Linux is free, stable under long uptimes, and easy to automate from the command line.
-What is the difference between HTTP and HTTPS? ||| HTTPS encrypts the traffic between your browser and the server using TLS so third parties cannot read or alter it.
-How do you choose a good password? ||| Use a long random passphrase or a password manager so every account has a unique password.
-Explain what a cache does in computing. ||| A cache keeps frequently accessed data in faster memory so the system does not have to fetch or recompute it.
-Why do airplanes fly so high? ||| Thinner air at cruising altitude creates less drag, which saves fuel and avoids most low-level weather.
-What causes rust on iron? ||| Iron reacts with oxygen and moisture over time to form iron oxide, which flakes away from the metal.
-How does a microwave heat food? ||| Microwaves vibrate water molecules inside the food, and that friction generates heat.
-Explain the difference between a process and a thread. ||| A process has its own isolated memory space, while threads inside the same process share memory.
-Why do we have leap years? ||| Earth takes about 365.24 days to orbit the sun, so adding a day every four years keeps the calendar aligned with the seasons.
-What is the purpose of a firewall? ||| A firewall inspects network traffic and blocks connections that do not match its security rules.
-How do noise-canceling headphones work? ||| Microphones pick up outside sound and the speakers play an inverted wave to cancel out steady background noise.
-Explain what an API is. ||| An API is a defined set of endpoints and rules that lets one piece of software talk to another.
-Why does ice float on water? ||| Water expands when it freezes into a crystal lattice, making ice less dense than liquid water.
-How do you write a clear bug report? ||| List the exact steps to reproduce the issue, what you expected to happen, and what actually happened.
-What is the benefit of using a static site generator? ||| It builds plain HTML files ahead of time, which load fast and need no database on the server.
-Describe a courier in the rain-soaked alley at dawn. ||| A courier checked the address on the wet envelope and knocked twice.
-Write a short scene with a courier in the rain-soaked alley after a long shift. ||| A courier checked the address on the wet envelope and knocked twice.
-Show a courier in the rain-soaked alley during a power outage. ||| A courier checked the address on the wet envelope and knocked twice.
-Write a quiet moment featuring a courier in the rain-soaked alley just before closing time. ||| A courier checked the address on the wet envelope and knocked twice.
-Describe a courier in the rain-soaked alley while waiting for a late train. ||| A courier checked the address on the wet envelope and knocked twice.
-Write a brief opening with a courier in the rain-soaked alley on a cold Tuesday morning. ||| A courier checked the address on the wet envelope and knocked twice.
-Describe the surgeon in the empty break room at dawn. ||| The surgeon poured lukewarm coffee into a paper cup and stared at the wall clock.
-Write a short scene with the surgeon in the empty break room after a long shift. ||| The surgeon poured lukewarm coffee into a paper cup and stared at the wall clock.
-Show the surgeon in the empty break room during a power outage. ||| The surgeon poured lukewarm coffee into a paper cup and stared at the wall clock.
-Write a quiet moment featuring the surgeon in the empty break room just before closing time. ||| The surgeon poured lukewarm coffee into a paper cup and stared at the wall clock.
-Describe the surgeon in the empty break room while waiting for a late train. ||| The surgeon poured lukewarm coffee into a paper cup and stared at the wall clock.
-Write a brief opening with the surgeon in the empty break room on a cold Tuesday morning. ||| The surgeon poured lukewarm coffee into a paper cup and stared at the wall clock.
-Describe the pilot in the darkened cockpit at dawn. ||| The pilot flipped the battery switch and ran through the pre-flight checklist.
-Write a short scene with the pilot in the darkened cockpit after a long shift. ||| The pilot flipped the battery switch and ran through the pre-flight checklist.
-Show the pilot in the darkened cockpit during a power outage. ||| The pilot flipped the battery switch and ran through the pre-flight checklist.
-Write a quiet moment featuring the pilot in the darkened cockpit just before closing time. ||| The pilot flipped the battery switch and ran through the pre-flight checklist.
-Describe the pilot in the darkened cockpit while waiting for a late train. ||| The pilot flipped the battery switch and ran through the pre-flight checklist.
-Write a brief opening with the pilot in the darkened cockpit on a cold Tuesday morning. ||| The pilot flipped the battery switch and ran through the pre-flight checklist.
-Describe the bartender in the quiet pub at dawn. ||| The bartender wiped down the counter and stacked clean glasses by the tap.
-Write a short scene with the bartender in the quiet pub after a long shift. ||| The bartender wiped down the counter and stacked clean glasses by the tap.
-Show the bartender in the quiet pub during a power outage. ||| The bartender wiped down the counter and stacked clean glasses by the tap.
-Write a quiet moment featuring the bartender in the quiet pub just before closing time. ||| The bartender wiped down the counter and stacked clean glasses by the tap.
-Describe the bartender in the quiet pub while waiting for a late train. ||| The bartender wiped down the counter and stacked clean glasses by the tap.
-Write a brief opening with the bartender in the quiet pub on a cold Tuesday morning. ||| The bartender wiped down the counter and stacked clean glasses by the tap.
-Describe the librarian in the basement archive at dawn. ||| The librarian pulled the ledger from shelf four and blew dust off the spine.
-Write a short scene with the librarian in the basement archive after a long shift. ||| The librarian pulled the ledger from shelf four and blew dust off the spine.
-Show the librarian in the basement archive during a power outage. ||| The librarian pulled the ledger from shelf four and blew dust off the spine.
-Write a quiet moment featuring the librarian in the basement archive just before closing time. ||| The librarian pulled the ledger from shelf four and blew dust off the spine.
-Describe the librarian in the basement archive while waiting for a late train. ||| The librarian pulled the ledger from shelf four and blew dust off the spine.
-Write a brief opening with the librarian in the basement archive on a cold Tuesday morning. ||| The librarian pulled the ledger from shelf four and blew dust off the spine.
-Describe the guard in the north gate at dawn. ||| The guard shifted his weight from one foot to the other and checked his watch.
-Write a short scene with the guard in the north gate after a long shift. ||| The guard shifted his weight from one foot to the other and checked his watch.
-Show the guard in the north gate during a power outage. ||| The guard shifted his weight from one foot to the other and checked his watch.
-Write a quiet moment featuring the guard in the north gate just before closing time. ||| The guard shifted his weight from one foot to the other and checked his watch.
-Describe the guard in the north gate while waiting for a late train. ||| The guard shifted his weight from one foot to the other and checked his watch.
-Write a brief opening with the guard in the north gate on a cold Tuesday morning. ||| The guard shifted his weight from one foot to the other and checked his watch.
-Describe the painter in the cramped studio at dawn. ||| The painter scraped dried oil paint off the palette with a putty knife.
-Write a short scene with the painter in the cramped studio after a long shift. ||| The painter scraped dried oil paint off the palette with a putty knife.
-Show the painter in the cramped studio during a power outage. ||| The painter scraped dried oil paint off the palette with a putty knife.
-Write a quiet moment featuring the painter in the cramped studio just before closing time. ||| The painter scraped dried oil paint off the palette with a putty knife.
-Describe the painter in the cramped studio while waiting for a late train. ||| The painter scraped dried oil paint off the palette with a putty knife.
-Write a brief opening with the painter in the cramped studio on a cold Tuesday morning. ||| The painter scraped dried oil paint off the palette with a putty knife.
-Describe the mechanic in the grease-stained garage at dawn. ||| The mechanic loosened the lug nuts and rolled the flat tire aside.
-Write a short scene with the mechanic in the grease-stained garage after a long shift. ||| The mechanic loosened the lug nuts and rolled the flat tire aside.
-Show the mechanic in the grease-stained garage during a power outage. ||| The mechanic loosened the lug nuts and rolled the flat tire aside.
-Write a quiet moment featuring the mechanic in the grease-stained garage just before closing time. ||| The mechanic loosened the lug nuts and rolled the flat tire aside.
-Describe the mechanic in the grease-stained garage while waiting for a late train. ||| The mechanic loosened the lug nuts and rolled the flat tire aside.
-Write a brief opening with the mechanic in the grease-stained garage on a cold Tuesday morning. ||| The mechanic loosened the lug nuts and rolled the flat tire aside.
-Describe the journalist in the noisy newsroom at dawn. ||| The journalist tapped out a three-line lead and sent the draft to her editor.
-Write a short scene with the journalist in the noisy newsroom after a long shift. ||| The journalist tapped out a three-line lead and sent the draft to her editor.
-Show the journalist in the noisy newsroom during a power outage. ||| The journalist tapped out a three-line lead and sent the draft to her editor.
-Write a quiet moment featuring the journalist in the noisy newsroom just before closing time. ||| The journalist tapped out a three-line lead and sent the draft to her editor.
-Describe the journalist in the noisy newsroom while waiting for a late train. ||| The journalist tapped out a three-line lead and sent the draft to her editor.
-Write a brief opening with the journalist in the noisy newsroom on a cold Tuesday morning. ||| The journalist tapped out a three-line lead and sent the draft to her editor.
-Describe the baker in the warm kitchen at dawn. ||| The baker scored the dough with a razor blade and slid the tray into the oven.
-Write a short scene with the baker in the warm kitchen after a long shift. ||| The baker scored the dough with a razor blade and slid the tray into the oven.
-Show the baker in the warm kitchen during a power outage. ||| The baker scored the dough with a razor blade and slid the tray into the oven.
-Write a quiet moment featuring the baker in the warm kitchen just before closing time. ||| The baker scored the dough with a razor blade and slid the tray into the oven.
-Describe the baker in the warm kitchen while waiting for a late train. ||| The baker scored the dough with a razor blade and slid the tray into the oven.
-Write a brief opening with the baker in the warm kitchen on a cold Tuesday morning. ||| The baker scored the dough with a razor blade and slid the tray into the oven.
-Describe the captain in the narrow bridge at dawn. ||| The captain adjusted the heading two degrees east and watched the radar screen.
-Write a short scene with the captain in the narrow bridge after a long shift. ||| The captain adjusted the heading two degrees east and watched the radar screen.
-Show the captain in the narrow bridge during a power outage. ||| The captain adjusted the heading two degrees east and watched the radar screen.
-Write a quiet moment featuring the captain in the narrow bridge just before closing time. ||| The captain adjusted the heading two degrees east and watched the radar screen.
-Describe the captain in the narrow bridge while waiting for a late train. ||| The captain adjusted the heading two degrees east and watched the radar screen.
-Write a brief opening with the captain in the narrow bridge on a cold Tuesday morning. ||| The captain adjusted the heading two degrees east and watched the radar screen.
-Describe the student in the lecture hall at dawn. ||| The student flipped to a clean page and wrote the date in the top corner.
-Write a short scene with the student in the lecture hall after a long shift. ||| The student flipped to a clean page and wrote the date in the top corner.
-Show the student in the lecture hall during a power outage. ||| The student flipped to a clean page and wrote the date in the top corner.
-Write a quiet moment featuring the student in the lecture hall just before closing time. ||| The student flipped to a clean page and wrote the date in the top corner.
-Describe the student in the lecture hall while waiting for a late train. ||| The student flipped to a clean page and wrote the date in the top corner.
-Write a brief opening with the student in the lecture hall on a cold Tuesday morning. ||| The student flipped to a clean page and wrote the date in the top corner.
-Describe the hiker in the rocky ridge at dawn. ||| The hiker tightened her boot laces and drank the last of her water.
-Write a short scene with the hiker in the rocky ridge after a long shift. ||| The hiker tightened her boot laces and drank the last of her water.
-Show the hiker in the rocky ridge during a power outage. ||| The hiker tightened her boot laces and drank the last of her water.
-Write a quiet moment featuring the hiker in the rocky ridge just before closing time. ||| The hiker tightened her boot laces and drank the last of her water.
-Describe the hiker in the rocky ridge while waiting for a late train. ||| The hiker tightened her boot laces and drank the last of her water.
-Write a brief opening with the hiker in the rocky ridge on a cold Tuesday morning. ||| The hiker tightened her boot laces and drank the last of her water.
-Describe the tailor in the back workshop at dawn. ||| The tailor pinned the hem of the wool coat and measured the sleeve.
-Write a short scene with the tailor in the back workshop after a long shift. ||| The tailor pinned the hem of the wool coat and measured the sleeve.
-Show the tailor in the back workshop during a power outage. ||| The tailor pinned the hem of the wool coat and measured the sleeve.
-Write a quiet moment featuring the tailor in the back workshop just before closing time. ||| The tailor pinned the hem of the wool coat and measured the sleeve.
-Describe the tailor in the back workshop while waiting for a late train. ||| The tailor pinned the hem of the wool coat and measured the sleeve.
-Write a brief opening with the tailor in the back workshop on a cold Tuesday morning. ||| The tailor pinned the hem of the wool coat and measured the sleeve.
-Describe the violinist in the backstage corridor at dawn. ||| The violinist rosined her bow and tuned the A string by ear.
-Write a short scene with the violinist in the backstage corridor after a long shift. ||| The violinist rosined her bow and tuned the A string by ear.
-Show the violinist in the backstage corridor during a power outage. ||| The violinist rosined her bow and tuned the A string by ear.
-Write a quiet moment featuring the violinist in the backstage corridor just before closing time. ||| The violinist rosined her bow and tuned the A string by ear.
-Describe the violinist in the backstage corridor while waiting for a late train. ||| The violinist rosined her bow and tuned the A string by ear.
-Write a brief opening with the violinist in the backstage corridor on a cold Tuesday morning. ||| The violinist rosined her bow and tuned the A string by ear.
-Describe the blacksmith in the hot forge at dawn. ||| The blacksmith pulled the glowing bar from the coals with tongs and struck it flat.
-Write a short scene with the blacksmith in the hot forge after a long shift. ||| The blacksmith pulled the glowing bar from the coals with tongs and struck it flat.
-Show the blacksmith in the hot forge during a power outage. ||| The blacksmith pulled the glowing bar from the coals with tongs and struck it flat.
-Write a quiet moment featuring the blacksmith in the hot forge just before closing time. ||| The blacksmith pulled the glowing bar from the coals with tongs and struck it flat.
-Describe the blacksmith in the hot forge while waiting for a late train. ||| The blacksmith pulled the glowing bar from the coals with tongs and struck it flat.
-Write a brief opening with the blacksmith in the hot forge on a cold Tuesday morning. ||| The blacksmith pulled the glowing bar from the coals with tongs and struck it flat.
-Explain TCP congestion control in one sentence. ||| TCP slows down its sending rate when packets drop and ramps back up as acknowledgments arrive.
-How would you summarize TCP congestion control to a junior developer? ||| TCP slows down its sending rate when packets drop and ramps back up as acknowledgments arrive.
-Give a plain explanation of TCP congestion control. ||| TCP slows down its sending rate when packets drop and ramps back up as acknowledgments arrive.
-What is the core idea behind TCP congestion control? ||| TCP slows down its sending rate when packets drop and ramps back up as acknowledgments arrive.
-Describe TCP congestion control briefly. ||| TCP slows down its sending rate when packets drop and ramps back up as acknowledgments arrive.
-Why does TCP congestion control matter in practice? ||| TCP slows down its sending rate when packets drop and ramps back up as acknowledgments arrive.
-Explain garbage collection in one sentence. ||| A garbage collector finds memory that no part of the program references anymore and frees it automatically.
-How would you summarize garbage collection to a junior developer? ||| A garbage collector finds memory that no part of the program references anymore and frees it automatically.
-Give a plain explanation of garbage collection. ||| A garbage collector finds memory that no part of the program references anymore and frees it automatically.
-What is the core idea behind garbage collection? ||| A garbage collector finds memory that no part of the program references anymore and frees it automatically.
-Describe garbage collection briefly. ||| A garbage collector finds memory that no part of the program references anymore and frees it automatically.
-Why does garbage collection matter in practice? ||| A garbage collector finds memory that no part of the program references anymore and frees it automatically.
-Explain public-key cryptography in one sentence. ||| Public-key encryption uses one key to lock data and a separate private key to unlock it.
-How would you summarize public-key cryptography to a junior developer? ||| Public-key encryption uses one key to lock data and a separate private key to unlock it.
-Give a plain explanation of public-key cryptography. ||| Public-key encryption uses one key to lock data and a separate private key to unlock it.
-What is the core idea behind public-key cryptography? ||| Public-key encryption uses one key to lock data and a separate private key to unlock it.
-Describe public-key cryptography briefly. ||| Public-key encryption uses one key to lock data and a separate private key to unlock it.
-Why does public-key cryptography matter in practice? ||| Public-key encryption uses one key to lock data and a separate private key to unlock it.
-Explain SQL joins in one sentence. ||| A SQL join combines rows from two tables wherever a shared key column matches.
-How would you summarize SQL joins to a junior developer? ||| A SQL join combines rows from two tables wherever a shared key column matches.
-Give a plain explanation of SQL joins. ||| A SQL join combines rows from two tables wherever a shared key column matches.
-What is the core idea behind SQL joins? ||| A SQL join combines rows from two tables wherever a shared key column matches.
-Describe SQL joins briefly. ||| A SQL join combines rows from two tables wherever a shared key column matches.
-Why does SQL joins matter in practice? ||| A SQL join combines rows from two tables wherever a shared key column matches.
-Explain floating-point rounding in one sentence. ||| Binary floats cannot represent some decimal fractions exactly, so small rounding errors show up in arithmetic.
-How would you summarize floating-point rounding to a junior developer? ||| Binary floats cannot represent some decimal fractions exactly, so small rounding errors show up in arithmetic.
-Give a plain explanation of floating-point rounding. ||| Binary floats cannot represent some decimal fractions exactly, so small rounding errors show up in arithmetic.
-What is the core idea behind floating-point rounding? ||| Binary floats cannot represent some decimal fractions exactly, so small rounding errors show up in arithmetic.
-Describe floating-point rounding briefly. ||| Binary floats cannot represent some decimal fractions exactly, so small rounding errors show up in arithmetic.
-Why does floating-point rounding matter in practice? ||| Binary floats cannot represent some decimal fractions exactly, so small rounding errors show up in arithmetic.
-Explain CPU branch prediction in one sentence. ||| The CPU guesses which side of an if-statement will run next so the pipeline does not stall waiting.
-How would you summarize CPU branch prediction to a junior developer? ||| The CPU guesses which side of an if-statement will run next so the pipeline does not stall waiting.
-Give a plain explanation of CPU branch prediction. ||| The CPU guesses which side of an if-statement will run next so the pipeline does not stall waiting.
-What is the core idea behind CPU branch prediction? ||| The CPU guesses which side of an if-statement will run next so the pipeline does not stall waiting.
-Describe CPU branch prediction briefly. ||| The CPU guesses which side of an if-statement will run next so the pipeline does not stall waiting.
-Why does CPU branch prediction matter in practice? ||| The CPU guesses which side of an if-statement will run next so the pipeline does not stall waiting.
-Explain Docker containers in one sentence. ||| Containers package an app and its dependencies using OS namespaces so it runs the same on different machines.
-How would you summarize Docker containers to a junior developer? ||| Containers package an app and its dependencies using OS namespaces so it runs the same on different machines.
-Give a plain explanation of Docker containers. ||| Containers package an app and its dependencies using OS namespaces so it runs the same on different machines.
-What is the core idea behind Docker containers? ||| Containers package an app and its dependencies using OS namespaces so it runs the same on different machines.
-Describe Docker containers briefly. ||| Containers package an app and its dependencies using OS namespaces so it runs the same on different machines.
-Why does Docker containers matter in practice? ||| Containers package an app and its dependencies using OS namespaces so it runs the same on different machines.
-Explain hash collisions in one sentence. ||| A hash collision happens when two different inputs produce the exact same hash output.
-How would you summarize hash collisions to a junior developer? ||| A hash collision happens when two different inputs produce the exact same hash output.
-Give a plain explanation of hash collisions. ||| A hash collision happens when two different inputs produce the exact same hash output.
-What is the core idea behind hash collisions? ||| A hash collision happens when two different inputs produce the exact same hash output.
-Describe hash collisions briefly. ||| A hash collision happens when two different inputs produce the exact same hash output.
-Why does hash collisions matter in practice? ||| A hash collision happens when two different inputs produce the exact same hash output.
-Explain virtual memory in one sentence. ||| Virtual memory gives each process its own address space and maps pages to physical RAM or disk.
-How would you summarize virtual memory to a junior developer? ||| Virtual memory gives each process its own address space and maps pages to physical RAM or disk.
-Give a plain explanation of virtual memory. ||| Virtual memory gives each process its own address space and maps pages to physical RAM or disk.
-What is the core idea behind virtual memory? ||| Virtual memory gives each process its own address space and maps pages to physical RAM or disk.
-Describe virtual memory briefly. ||| Virtual memory gives each process its own address space and maps pages to physical RAM or disk.
-Why does virtual memory matter in practice? ||| Virtual memory gives each process its own address space and maps pages to physical RAM or disk.
-Explain REST pagination in one sentence. ||| Pagination splits large API responses into smaller pages using an offset or cursor token.
-How would you summarize REST pagination to a junior developer? ||| Pagination splits large API responses into smaller pages using an offset or cursor token.
-Give a plain explanation of REST pagination. ||| Pagination splits large API responses into smaller pages using an offset or cursor token.
-What is the core idea behind REST pagination? ||| Pagination splits large API responses into smaller pages using an offset or cursor token.
-Describe REST pagination briefly. ||| Pagination splits large API responses into smaller pages using an offset or cursor token.
-Why does REST pagination matter in practice? ||| Pagination splits large API responses into smaller pages using an offset or cursor token.
-Explain TLS handshakes in one sentence. ||| During a TLS handshake, client and server verify certificates and agree on a shared session key.
-How would you summarize TLS handshakes to a junior developer? ||| During a TLS handshake, client and server verify certificates and agree on a shared session key.
-Give a plain explanation of TLS handshakes. ||| During a TLS handshake, client and server verify certificates and agree on a shared session key.
-What is the core idea behind TLS handshakes? ||| During a TLS handshake, client and server verify certificates and agree on a shared session key.
-Describe TLS handshakes briefly. ||| During a TLS handshake, client and server verify certificates and agree on a shared session key.
-Why does TLS handshakes matter in practice? ||| During a TLS handshake, client and server verify certificates and agree on a shared session key.
-Explain Bloom filters in one sentence. ||| A Bloom filter uses a bit array and multiple hashes to test set membership with no false negatives.
-How would you summarize Bloom filters to a junior developer? ||| A Bloom filter uses a bit array and multiple hashes to test set membership with no false negatives.
-Give a plain explanation of Bloom filters. ||| A Bloom filter uses a bit array and multiple hashes to test set membership with no false negatives.
-What is the core idea behind Bloom filters? ||| A Bloom filter uses a bit array and multiple hashes to test set membership with no false negatives.
-Describe Bloom filters briefly. ||| A Bloom filter uses a bit array and multiple hashes to test set membership with no false negatives.
-Why does Bloom filters matter in practice? ||| A Bloom filter uses a bit array and multiple hashes to test set membership with no false negatives.
-Explain deadlocks in one sentence. ||| A deadlock occurs when two threads each hold a lock the other needs, so neither can continue.
-How would you summarize deadlocks to a junior developer? ||| A deadlock occurs when two threads each hold a lock the other needs, so neither can continue.
-Give a plain explanation of deadlocks. ||| A deadlock occurs when two threads each hold a lock the other needs, so neither can continue.
-What is the core idea behind deadlocks? ||| A deadlock occurs when two threads each hold a lock the other needs, so neither can continue.
-Describe deadlocks briefly. ||| A deadlock occurs when two threads each hold a lock the other needs, so neither can continue.
-Why does deadlocks matter in practice? ||| A deadlock occurs when two threads each hold a lock the other needs, so neither can continue.
-Explain write-ahead logging in one sentence. ||| Databases write changes to an append-only log first so they can recover cleanly after a crash.
-How would you summarize write-ahead logging to a junior developer? ||| Databases write changes to an append-only log first so they can recover cleanly after a crash.
+Write a short scene with a lighthouse keeper in the lantern room at midnight. ||| Tom wiped condensation off the glass and watched the channel markers blink.
+Describe a lighthouse keeper in the lantern room during a storm. ||| Tom wiped condensation off the glass and watched the channel markers blink.
+Write an opening paragraph about a lighthouse keeper in the lantern room at the end of a long shift. ||| Tom wiped condensation off the glass and watched the channel markers blink.
+Show a lighthouse keeper in the lantern room in a tense moment. ||| Tom wiped condensation off the glass and watched the channel markers blink.
+Describe a lighthouse keeper in the lantern room just before dawn. ||| Tom wiped condensation off the glass and watched the channel markers blink.
+Write a brief passage featuring a lighthouse keeper in the lantern room on a quiet evening. ||| Tom wiped condensation off the glass and watched the channel markers blink.
+Write a short scene with a fisherman in the wooden pier at midnight. ||| Dave coiled the wet rope and checked the tide table taped to the shack.
+Describe a fisherman in the wooden pier during a storm. ||| Dave coiled the wet rope and checked the tide table taped to the shack.
+Write an opening paragraph about a fisherman in the wooden pier at the end of a long shift. ||| Dave coiled the wet rope and checked the tide table taped to the shack.
+Show a fisherman in the wooden pier in a tense moment. ||| Dave coiled the wet rope and checked the tide table taped to the shack.
+Describe a fisherman in the wooden pier just before dawn. ||| Dave coiled the wet rope and checked the tide table taped to the shack.
+Write a brief passage featuring a fisherman in the wooden pier on a quiet evening. ||| Dave coiled the wet rope and checked the tide table taped to the shack.
+Write a short scene with a detective in the abandoned warehouse at midnight. ||| Miller pushed the door open, swept his flashlight across the floor, and stepped inside.
+Describe a detective in the abandoned warehouse during a storm. ||| Miller pushed the door open, swept his flashlight across the floor, and stepped inside.
+Write an opening paragraph about a detective in the abandoned warehouse at the end of a long shift. ||| Miller pushed the door open, swept his flashlight across the floor, and stepped inside.
+Show a detective in the abandoned warehouse in a tense moment. ||| Miller pushed the door open, swept his flashlight across the floor, and stepped inside.
+Describe a detective in the abandoned warehouse just before dawn. ||| Miller pushed the door open, swept his flashlight across the floor, and stepped inside.
+Write a brief passage featuring a detective in the abandoned warehouse on a quiet evening. ||| Miller pushed the door open, swept his flashlight across the floor, and stepped inside.
+Write a short scene with a paramedic in the back of the ambulance at midnight. ||| Hannah checked the IV line and called the ER with their ETA.
+Describe a paramedic in the back of the ambulance during a storm. ||| Hannah checked the IV line and called the ER with their ETA.
+Write an opening paragraph about a paramedic in the back of the ambulance at the end of a long shift. ||| Hannah checked the IV line and called the ER with their ETA.
+Show a paramedic in the back of the ambulance in a tense moment. ||| Hannah checked the IV line and called the ER with their ETA.
+Describe a paramedic in the back of the ambulance just before dawn. ||| Hannah checked the IV line and called the ER with their ETA.
+Write a brief passage featuring a paramedic in the back of the ambulance on a quiet evening. ||| Hannah checked the IV line and called the ER with their ETA.
+Write a short scene with a night guard in the parking garage at midnight. ||| Greg tapped his badge on the reader and walked down ramp B.
+Describe a night guard in the parking garage during a storm. ||| Greg tapped his badge on the reader and walked down ramp B.
+Write an opening paragraph about a night guard in the parking garage at the end of a long shift. ||| Greg tapped his badge on the reader and walked down ramp B.
+Show a night guard in the parking garage in a tense moment. ||| Greg tapped his badge on the reader and walked down ramp B.
+Describe a night guard in the parking garage just before dawn. ||| Greg tapped his badge on the reader and walked down ramp B.
+Write a brief passage featuring a night guard in the parking garage on a quiet evening. ||| Greg tapped his badge on the reader and walked down ramp B.
+Write a short scene with a mechanic in the quiet garage at midnight. ||| Ray slid out from under the truck and wiped grease onto a shop rag.
+Describe a mechanic in the quiet garage during a storm. ||| Ray slid out from under the truck and wiped grease onto a shop rag.
+Write an opening paragraph about a mechanic in the quiet garage at the end of a long shift. ||| Ray slid out from under the truck and wiped grease onto a shop rag.
+Show a mechanic in the quiet garage in a tense moment. ||| Ray slid out from under the truck and wiped grease onto a shop rag.
+Describe a mechanic in the quiet garage just before dawn. ||| Ray slid out from under the truck and wiped grease onto a shop rag.
+Write a brief passage featuring a mechanic in the quiet garage on a quiet evening. ||| Ray slid out from under the truck and wiped grease onto a shop rag.
+Write a short scene with a surgeon in the scrub sink at midnight. ||| Patel rinsed his hands, backed through the swinging doors, and took his place.
+Describe a surgeon in the scrub sink during a storm. ||| Patel rinsed his hands, backed through the swinging doors, and took his place.
+Write an opening paragraph about a surgeon in the scrub sink at the end of a long shift. ||| Patel rinsed his hands, backed through the swinging doors, and took his place.
+Show a surgeon in the scrub sink in a tense moment. ||| Patel rinsed his hands, backed through the swinging doors, and took his place.
+Describe a surgeon in the scrub sink just before dawn. ||| Patel rinsed his hands, backed through the swinging doors, and took his place.
+Write a brief passage featuring a surgeon in the scrub sink on a quiet evening. ||| Patel rinsed his hands, backed through the swinging doors, and took his place.
+Write a short scene with a pilot in the cockpit at midnight. ||| Chen checked the fuel gauge and adjusted the trim wheel.
+Describe a pilot in the cockpit during a storm. ||| Chen checked the fuel gauge and adjusted the trim wheel.
+Write an opening paragraph about a pilot in the cockpit at the end of a long shift. ||| Chen checked the fuel gauge and adjusted the trim wheel.
+Show a pilot in the cockpit in a tense moment. ||| Chen checked the fuel gauge and adjusted the trim wheel.
+Describe a pilot in the cockpit just before dawn. ||| Chen checked the fuel gauge and adjusted the trim wheel.
+Write a brief passage featuring a pilot in the cockpit on a quiet evening. ||| Chen checked the fuel gauge and adjusted the trim wheel.
+Write a short scene with a bartender in the empty pub at midnight. ||| Nora stacked the clean pint glasses and turned off the neon sign.
+Describe a bartender in the empty pub during a storm. ||| Nora stacked the clean pint glasses and turned off the neon sign.
+Write an opening paragraph about a bartender in the empty pub at the end of a long shift. ||| Nora stacked the clean pint glasses and turned off the neon sign.
+Show a bartender in the empty pub in a tense moment. ||| Nora stacked the clean pint glasses and turned off the neon sign.
+Describe a bartender in the empty pub just before dawn. ||| Nora stacked the clean pint glasses and turned off the neon sign.
+Write a brief passage featuring a bartender in the empty pub on a quiet evening. ||| Nora stacked the clean pint glasses and turned off the neon sign.
+Write a short scene with a courier in the rain-soaked street at midnight. ||| Ben tucked the padded mailer inside his jacket and pedaled faster.
+Describe a courier in the rain-soaked street during a storm. ||| Ben tucked the padded mailer inside his jacket and pedaled faster.
+Write an opening paragraph about a courier in the rain-soaked street at the end of a long shift. ||| Ben tucked the padded mailer inside his jacket and pedaled faster.
+Show a courier in the rain-soaked street in a tense moment. ||| Ben tucked the padded mailer inside his jacket and pedaled faster.
+Describe a courier in the rain-soaked street just before dawn. ||| Ben tucked the padded mailer inside his jacket and pedaled faster.
+Write a brief passage featuring a courier in the rain-soaked street on a quiet evening. ||| Ben tucked the padded mailer inside his jacket and pedaled faster.
+Write a short scene with a librarian in the basement archive at midnight. ||| Ruth pulled box fourteen off the metal rack and untied the string.
+Describe a librarian in the basement archive during a storm. ||| Ruth pulled box fourteen off the metal rack and untied the string.
+Write an opening paragraph about a librarian in the basement archive at the end of a long shift. ||| Ruth pulled box fourteen off the metal rack and untied the string.
+Show a librarian in the basement archive in a tense moment. ||| Ruth pulled box fourteen off the metal rack and untied the string.
+Describe a librarian in the basement archive just before dawn. ||| Ruth pulled box fourteen off the metal rack and untied the string.
+Write a brief passage featuring a librarian in the basement archive on a quiet evening. ||| Ruth pulled box fourteen off the metal rack and untied the string.
+Write a short scene with a chef in the prep line at midnight. ||| Carlos tasted the broth from a metal spoon and added another pinch of salt.
+Describe a chef in the prep line during a storm. ||| Carlos tasted the broth from a metal spoon and added another pinch of salt.
+Write an opening paragraph about a chef in the prep line at the end of a long shift. ||| Carlos tasted the broth from a metal spoon and added another pinch of salt.
+Show a chef in the prep line in a tense moment. ||| Carlos tasted the broth from a metal spoon and added another pinch of salt.
+Describe a chef in the prep line just before dawn. ||| Carlos tasted the broth from a metal spoon and added another pinch of salt.
+Write a brief passage featuring a chef in the prep line on a quiet evening. ||| Carlos tasted the broth from a metal spoon and added another pinch of salt.
+Write a short scene with a hiker in the rocky trail at midnight. ||| Sam stopped at the cairn, drank from her bottle, and checked the compass.
+Describe a hiker in the rocky trail during a storm. ||| Sam stopped at the cairn, drank from her bottle, and checked the compass.
+Write an opening paragraph about a hiker in the rocky trail at the end of a long shift. ||| Sam stopped at the cairn, drank from her bottle, and checked the compass.
+Show a hiker in the rocky trail in a tense moment. ||| Sam stopped at the cairn, drank from her bottle, and checked the compass.
+Describe a hiker in the rocky trail just before dawn. ||| Sam stopped at the cairn, drank from her bottle, and checked the compass.
+Write a brief passage featuring a hiker in the rocky trail on a quiet evening. ||| Sam stopped at the cairn, drank from her bottle, and checked the compass.
+Write a short scene with a blacksmith in the workshop at midnight. ||| Owen pulled the iron bar from the fire and hammered the edge flat.
+Describe a blacksmith in the workshop during a storm. ||| Owen pulled the iron bar from the fire and hammered the edge flat.
+Write an opening paragraph about a blacksmith in the workshop at the end of a long shift. ||| Owen pulled the iron bar from the fire and hammered the edge flat.
+Show a blacksmith in the workshop in a tense moment. ||| Owen pulled the iron bar from the fire and hammered the edge flat.
+Describe a blacksmith in the workshop just before dawn. ||| Owen pulled the iron bar from the fire and hammered the edge flat.
+Write a brief passage featuring a blacksmith in the workshop on a quiet evening. ||| Owen pulled the iron bar from the fire and hammered the edge flat.
+Write a short scene with a journalist in the newsroom at midnight. ||| Claire cut two paragraphs from the draft and hit send.
+Describe a journalist in the newsroom during a storm. ||| Claire cut two paragraphs from the draft and hit send.
+Write an opening paragraph about a journalist in the newsroom at the end of a long shift. ||| Claire cut two paragraphs from the draft and hit send.
+Show a journalist in the newsroom in a tense moment. ||| Claire cut two paragraphs from the draft and hit send.
+Describe a journalist in the newsroom just before dawn. ||| Claire cut two paragraphs from the draft and hit send.
+Write a brief passage featuring a journalist in the newsroom on a quiet evening. ||| Claire cut two paragraphs from the draft and hit send.
+Write a short scene with a violinist in the backstage hall at midnight. ||| Mina tightened her bow and checked the tuning on the D string.
+Describe a violinist in the backstage hall during a storm. ||| Mina tightened her bow and checked the tuning on the D string.
+Write an opening paragraph about a violinist in the backstage hall at the end of a long shift. ||| Mina tightened her bow and checked the tuning on the D string.
+Show a violinist in the backstage hall in a tense moment. ||| Mina tightened her bow and checked the tuning on the D string.
+Describe a violinist in the backstage hall just before dawn. ||| Mina tightened her bow and checked the tuning on the D string.
+Write a brief passage featuring a violinist in the backstage hall on a quiet evening. ||| Mina tightened her bow and checked the tuning on the D string.
+Write a short scene with a ship captain in the bridge at midnight. ||| Vargas ordered half ahead and watched the buoy pass to port.
+Describe a ship captain in the bridge during a storm. ||| Vargas ordered half ahead and watched the buoy pass to port.
+Write an opening paragraph about a ship captain in the bridge at the end of a long shift. ||| Vargas ordered half ahead and watched the buoy pass to port.
+Show a ship captain in the bridge in a tense moment. ||| Vargas ordered half ahead and watched the buoy pass to port.
+Describe a ship captain in the bridge just before dawn. ||| Vargas ordered half ahead and watched the buoy pass to port.
+Write a brief passage featuring a ship captain in the bridge on a quiet evening. ||| Vargas ordered half ahead and watched the buoy pass to port.
+Write a short scene with a chemist in the lab bench at midnight. ||| Okafor logged the temperature reading and capped the flask.
+Describe a chemist in the lab bench during a storm. ||| Okafor logged the temperature reading and capped the flask.
+Write an opening paragraph about a chemist in the lab bench at the end of a long shift. ||| Okafor logged the temperature reading and capped the flask.
+Show a chemist in the lab bench in a tense moment. ||| Okafor logged the temperature reading and capped the flask.
+Describe a chemist in the lab bench just before dawn. ||| Okafor logged the temperature reading and capped the flask.
+Write a brief passage featuring a chemist in the lab bench on a quiet evening. ||| Okafor logged the temperature reading and capped the flask.
+Write a short scene with a tailor in the back room at midnight. ||| Levy pinned the cuff of the grey coat and marked it with chalk.
+Describe a tailor in the back room during a storm. ||| Levy pinned the cuff of the grey coat and marked it with chalk.
+Write an opening paragraph about a tailor in the back room at the end of a long shift. ||| Levy pinned the cuff of the grey coat and marked it with chalk.
+Show a tailor in the back room in a tense moment. ||| Levy pinned the cuff of the grey coat and marked it with chalk.
+Describe a tailor in the back room just before dawn. ||| Levy pinned the cuff of the grey coat and marked it with chalk.
+Write a brief passage featuring a tailor in the back room on a quiet evening. ||| Levy pinned the cuff of the grey coat and marked it with chalk.
+Write a short scene with a student in the library table at midnight. ||| Maya underlined two lines in the textbook and wrote a margin note.
+Describe a student in the library table during a storm. ||| Maya underlined two lines in the textbook and wrote a margin note.
+Write an opening paragraph about a student in the library table at the end of a long shift. ||| Maya underlined two lines in the textbook and wrote a margin note.
+Show a student in the library table in a tense moment. ||| Maya underlined two lines in the textbook and wrote a margin note.
+Describe a student in the library table just before dawn. ||| Maya underlined two lines in the textbook and wrote a margin note.
+Write a brief passage featuring a student in the library table on a quiet evening. ||| Maya underlined two lines in the textbook and wrote a margin note.
+Write a short scene with a carpenter in the sawdust-covered shop at midnight. ||| Hector squared the oak board against the fence and ran it through the saw.
+Describe a carpenter in the sawdust-covered shop during a storm. ||| Hector squared the oak board against the fence and ran it through the saw.
+Write an opening paragraph about a carpenter in the sawdust-covered shop at the end of a long shift. ||| Hector squared the oak board against the fence and ran it through the saw.
+Show a carpenter in the sawdust-covered shop in a tense moment. ||| Hector squared the oak board against the fence and ran it through the saw.
+Describe a carpenter in the sawdust-covered shop just before dawn. ||| Hector squared the oak board against the fence and ran it through the saw.
+Write a brief passage featuring a carpenter in the sawdust-covered shop on a quiet evening. ||| Hector squared the oak board against the fence and ran it through the saw.
+Write a short scene with a nurse in the ward hallway at midnight. ||| Tessa updated the chart at the desk and checked room twelve.
+Describe a nurse in the ward hallway during a storm. ||| Tessa updated the chart at the desk and checked room twelve.
+Write an opening paragraph about a nurse in the ward hallway at the end of a long shift. ||| Tessa updated the chart at the desk and checked room twelve.
+Show a nurse in the ward hallway in a tense moment. ||| Tessa updated the chart at the desk and checked room twelve.
+Describe a nurse in the ward hallway just before dawn. ||| Tessa updated the chart at the desk and checked room twelve.
+Write a brief passage featuring a nurse in the ward hallway on a quiet evening. ||| Tessa updated the chart at the desk and checked room twelve.
+Write a short scene with a train conductor in the platform at midnight. ||| Bauer checked his pocket watch, blew the whistle, and waved the driver on.
+Describe a train conductor in the platform during a storm. ||| Bauer checked his pocket watch, blew the whistle, and waved the driver on.
+Write an opening paragraph about a train conductor in the platform at the end of a long shift. ||| Bauer checked his pocket watch, blew the whistle, and waved the driver on.
+Show a train conductor in the platform in a tense moment. ||| Bauer checked his pocket watch, blew the whistle, and waved the driver on.
+Describe a train conductor in the platform just before dawn. ||| Bauer checked his pocket watch, blew the whistle, and waved the driver on.
+Write a brief passage featuring a train conductor in the platform on a quiet evening. ||| Bauer checked his pocket watch, blew the whistle, and waved the driver on.
+Write a short scene with a farmer in the muddy field at midnight. ||| Walt shut off the tractor engine and climbed down to inspect the plow.
+Describe a farmer in the muddy field during a storm. ||| Walt shut off the tractor engine and climbed down to inspect the plow.
+Write an opening paragraph about a farmer in the muddy field at the end of a long shift. ||| Walt shut off the tractor engine and climbed down to inspect the plow.
+Show a farmer in the muddy field in a tense moment. ||| Walt shut off the tractor engine and climbed down to inspect the plow.
+Describe a farmer in the muddy field just before dawn. ||| Walt shut off the tractor engine and climbed down to inspect the plow.
+Write a brief passage featuring a farmer in the muddy field on a quiet evening. ||| Walt shut off the tractor engine and climbed down to inspect the plow.
+Write a short scene with a diver in the boat deck at midnight. ||| Kira checked her regulator pressure and rolled backward into the water.
+Describe a diver in the boat deck during a storm. ||| Kira checked her regulator pressure and rolled backward into the water.
+Write an opening paragraph about a diver in the boat deck at the end of a long shift. ||| Kira checked her regulator pressure and rolled backward into the water.
+Show a diver in the boat deck in a tense moment. ||| Kira checked her regulator pressure and rolled backward into the water.
+Describe a diver in the boat deck just before dawn. ||| Kira checked her regulator pressure and rolled backward into the water.
+Write a brief passage featuring a diver in the boat deck on a quiet evening. ||| Kira checked her regulator pressure and rolled backward into the water.
+Write a short scene with a baker in the warm kitchen at midnight. ||| Marco dusted the counter with flour and divided the dough into six loaves.
+Describe a baker in the warm kitchen during a storm. ||| Marco dusted the counter with flour and divided the dough into six loaves.
+Write an opening paragraph about a baker in the warm kitchen at the end of a long shift. ||| Marco dusted the counter with flour and divided the dough into six loaves.
+Show a baker in the warm kitchen in a tense moment. ||| Marco dusted the counter with flour and divided the dough into six loaves.
+Describe a baker in the warm kitchen just before dawn. ||| Marco dusted the counter with flour and divided the dough into six loaves.
+Write a brief passage featuring a baker in the warm kitchen on a quiet evening. ||| Marco dusted the counter with flour and divided the dough into six loaves.
+Write a short scene with a lawyer in the conference room at midnight. ||| Sato slid the signed contract across the table and closed his briefcase.
+Describe a lawyer in the conference room during a storm. ||| Sato slid the signed contract across the table and closed his briefcase.
+Write an opening paragraph about a lawyer in the conference room at the end of a long shift. ||| Sato slid the signed contract across the table and closed his briefcase.
+Show a lawyer in the conference room in a tense moment. ||| Sato slid the signed contract across the table and closed his briefcase.
+Describe a lawyer in the conference room just before dawn. ||| Sato slid the signed contract across the table and closed his briefcase.
+Write a brief passage featuring a lawyer in the conference room on a quiet evening. ||| Sato slid the signed contract across the table and closed his briefcase.
+Write a short scene with a fire lookout in the wooden tower at midnight. ||| Dean scanned the south ridge through binoculars and radioed base.
+Describe a fire lookout in the wooden tower during a storm. ||| Dean scanned the south ridge through binoculars and radioed base.
+Write an opening paragraph about a fire lookout in the wooden tower at the end of a long shift. ||| Dean scanned the south ridge through binoculars and radioed base.
+Show a fire lookout in the wooden tower in a tense moment. ||| Dean scanned the south ridge through binoculars and radioed base.
+Describe a fire lookout in the wooden tower just before dawn. ||| Dean scanned the south ridge through binoculars and radioed base.
+Write a brief passage featuring a fire lookout in the wooden tower on a quiet evening. ||| Dean scanned the south ridge through binoculars and radioed base.
+Write a short scene with a bookseller in the narrow aisle at midnight. ||| Gabe shelved the paperback returns and swept near the front door.
+Describe a bookseller in the narrow aisle during a storm. ||| Gabe shelved the paperback returns and swept near the front door.
+Write an opening paragraph about a bookseller in the narrow aisle at the end of a long shift. ||| Gabe shelved the paperback returns and swept near the front door.
+Show a bookseller in the narrow aisle in a tense moment. ||| Gabe shelved the paperback returns and swept near the front door.
+Describe a bookseller in the narrow aisle just before dawn. ||| Gabe shelved the paperback returns and swept near the front door.
+Write a brief passage featuring a bookseller in the narrow aisle on a quiet evening. ||| Gabe shelved the paperback returns and swept near the front door.
+Write a short scene with a subway rider in the crowded car at midnight. ||| Priya held the overhead strap and stared at the route map.
+Describe a subway rider in the crowded car during a storm. ||| Priya held the overhead strap and stared at the route map.
+Write an opening paragraph about a subway rider in the crowded car at the end of a long shift. ||| Priya held the overhead strap and stared at the route map.
+Show a subway rider in the crowded car in a tense moment. ||| Priya held the overhead strap and stared at the route map.
+Describe a subway rider in the crowded car just before dawn. ||| Priya held the overhead strap and stared at the route map.
+Write a brief passage featuring a subway rider in the crowded car on a quiet evening. ||| Priya held the overhead strap and stared at the route map.
+Write a short scene with a negotiator in the hotel lobby at midnight. ||| Diaz set his phone face-down and waited for the other team to sit.
+Describe a negotiator in the hotel lobby during a storm. ||| Diaz set his phone face-down and waited for the other team to sit.
+Write an opening paragraph about a negotiator in the hotel lobby at the end of a long shift. ||| Diaz set his phone face-down and waited for the other team to sit.
+Show a negotiator in the hotel lobby in a tense moment. ||| Diaz set his phone face-down and waited for the other team to sit.
+Describe a negotiator in the hotel lobby just before dawn. ||| Diaz set his phone face-down and waited for the other team to sit.
+Write a brief passage featuring a negotiator in the hotel lobby on a quiet evening. ||| Diaz set his phone face-down and waited for the other team to sit.
+Write a short scene with a camper in the dying fire at midnight. ||| Neil kicked dirt over the last coals and zipped the tent shut.
+Describe a camper in the dying fire during a storm. ||| Neil kicked dirt over the last coals and zipped the tent shut.
+Write an opening paragraph about a camper in the dying fire at the end of a long shift. ||| Neil kicked dirt over the last coals and zipped the tent shut.
+Show a camper in the dying fire in a tense moment. ||| Neil kicked dirt over the last coals and zipped the tent shut.
+Describe a camper in the dying fire just before dawn. ||| Neil kicked dirt over the last coals and zipped the tent shut.
+Write a brief passage featuring a camper in the dying fire on a quiet evening. ||| Neil kicked dirt over the last coals and zipped the tent shut.
+Explain sleep and memory simply. ||| Sleep helps your brain consolidate new information from the day into long-term storage.
+Summarize sleep and memory in one sentence. ||| Sleep helps your brain consolidate new information from the day into long-term storage.
+Why does sleep and memory matter? ||| Sleep helps your brain consolidate new information from the day into long-term storage.
+Give a plain explanation of sleep and memory. ||| Sleep helps your brain consolidate new information from the day into long-term storage.
+Explain mechanical keyboards simply. ||| Each key sits over an individual physical switch that closes a circuit when pressed.
+Summarize mechanical keyboards in one sentence. ||| Each key sits over an individual physical switch that closes a circuit when pressed.
+Why does mechanical keyboards matter? ||| Each key sits over an individual physical switch that closes a circuit when pressed.
+Give a plain explanation of mechanical keyboards. ||| Each key sits over an individual physical switch that closes a circuit when pressed.
+Explain version control simply. ||| Version control tracks changes over time so you can revert mistakes and collaborate safely.
+Summarize version control in one sentence. ||| Version control tracks changes over time so you can revert mistakes and collaborate safely.
+Why does version control matter? ||| Version control tracks changes over time so you can revert mistakes and collaborate safely.
+Give a plain explanation of version control. ||| Version control tracks changes over time so you can revert mistakes and collaborate safely.
+Explain unit testing simply. ||| Unit tests catch regressions early and make refactoring safer.
+Summarize unit testing in one sentence. ||| Unit tests catch regressions early and make refactoring safer.
+Why does unit testing matter? ||| Unit tests catch regressions early and make refactoring safer.
+Give a plain explanation of unit testing. ||| Unit tests catch regressions early and make refactoring safer.
+Explain database indexes simply. ||| An index stores a sorted lookup structure so the database can find rows without scanning every row.
+Summarize database indexes in one sentence. ||| An index stores a sorted lookup structure so the database can find rows without scanning every row.
+Why does database indexes matter? ||| An index stores a sorted lookup structure so the database can find rows without scanning every row.
+Give a plain explanation of database indexes. ||| An index stores a sorted lookup structure so the database can find rows without scanning every row.
+Explain DNS resolution simply. ||| DNS translates human-readable domain names into the IP addresses computers use to connect.
+Summarize DNS resolution in one sentence. ||| DNS translates human-readable domain names into the IP addresses computers use to connect.
+Why does DNS resolution matter? ||| DNS translates human-readable domain names into the IP addresses computers use to connect.
+Give a plain explanation of DNS resolution. ||| DNS translates human-readable domain names into the IP addresses computers use to connect.
+Explain HTTPS encryption simply. ||| HTTPS encrypts traffic between your browser and the server using TLS so third parties cannot read it.
+Summarize HTTPS encryption in one sentence. ||| HTTPS encrypts traffic between your browser and the server using TLS so third parties cannot read it.
+Why does HTTPS encryption matter? ||| HTTPS encrypts traffic between your browser and the server using TLS so third parties cannot read it.
+Give a plain explanation of HTTPS encryption. ||| HTTPS encrypts traffic between your browser and the server using TLS so third parties cannot read it.
+Explain CPU caching simply. ||| A cache keeps frequently used data in faster memory so the CPU does not have to wait on RAM.
+Summarize CPU caching in one sentence. ||| A cache keeps frequently used data in faster memory so the CPU does not have to wait on RAM.
+Why does CPU caching matter? ||| A cache keeps frequently used data in faster memory so the CPU does not have to wait on RAM.
+Give a plain explanation of CPU caching. ||| A cache keeps frequently used data in faster memory so the CPU does not have to wait on RAM.
+Explain Docker containers simply. ||| Containers package an app and its dependencies using OS namespaces so it runs consistently.
+Summarize Docker containers in one sentence. ||| Containers package an app and its dependencies using OS namespaces so it runs consistently.
+Why does Docker containers matter? ||| Containers package an app and its dependencies using OS namespaces so it runs consistently.
+Give a plain explanation of Docker containers. ||| Containers package an app and its dependencies using OS namespaces so it runs consistently.
+Explain process vs thread simply. ||| A process has its own isolated memory space, while threads inside the same process share memory.
+Summarize process vs thread in one sentence. ||| A process has its own isolated memory space, while threads inside the same process share memory.
+Why does process vs thread matter? ||| A process has its own isolated memory space, while threads inside the same process share memory.
+Give a plain explanation of process vs thread. ||| A process has its own isolated memory space, while threads inside the same process share memory.
+Explain garbage collection simply. ||| A garbage collector finds unreachable objects in memory and frees them automatically.
+Summarize garbage collection in one sentence. ||| A garbage collector finds unreachable objects in memory and frees them automatically.
+Why does garbage collection matter? ||| A garbage collector finds unreachable objects in memory and frees them automatically.
+Give a plain explanation of garbage collection. ||| A garbage collector finds unreachable objects in memory and frees them automatically.
+Explain write-ahead logging simply. ||| Databases write changes to an append-only log first so they can recover cleanly after a crash.
+Summarize write-ahead logging in one sentence. ||| Databases write changes to an append-only log first so they can recover cleanly after a crash.
+Why does write-ahead logging matter? ||| Databases write changes to an append-only log first so they can recover cleanly after a crash.
 Give a plain explanation of write-ahead logging. ||| Databases write changes to an append-only log first so they can recover cleanly after a crash.
-What is the core idea behind write-ahead logging? ||| Databases write changes to an append-only log first so they can recover cleanly after a crash.
-Describe write-ahead logging briefly. ||| Databases write changes to an append-only log first so they can recover cleanly after a crash.
-Why does write-ahead logging matter in practice? ||| Databases write changes to an append-only log first so they can recover cleanly after a crash.
-Explain content delivery networks in one sentence. ||| A CDN caches static files on edge servers closer to users to cut round-trip latency.
-How would you summarize content delivery networks to a junior developer? ||| A CDN caches static files on edge servers closer to users to cut round-trip latency.
-Give a plain explanation of content delivery networks. ||| A CDN caches static files on edge servers closer to users to cut round-trip latency.
-What is the core idea behind content delivery networks? ||| A CDN caches static files on edge servers closer to users to cut round-trip latency.
-Describe content delivery networks briefly. ||| A CDN caches static files on edge servers closer to users to cut round-trip latency.
-Why does content delivery networks matter in practice? ||| A CDN caches static files on edge servers closer to users to cut round-trip latency.
-Explain regular expressions in one sentence. ||| Regular expressions define text patterns for searching, matching, and replacing strings.
-How would you summarize regular expressions to a junior developer? ||| Regular expressions define text patterns for searching, matching, and replacing strings.
-Give a plain explanation of regular expressions. ||| Regular expressions define text patterns for searching, matching, and replacing strings.
-What is the core idea behind regular expressions? ||| Regular expressions define text patterns for searching, matching, and replacing strings.
-Describe regular expressions briefly. ||| Regular expressions define text patterns for searching, matching, and replacing strings.
-Why does regular expressions matter in practice? ||| Regular expressions define text patterns for searching, matching, and replacing strings.
+Explain firewalls simply. ||| A firewall inspects network traffic and blocks connections that do not match its rules.
+Summarize firewalls in one sentence. ||| A firewall inspects network traffic and blocks connections that do not match its rules.
+Why does firewalls matter? ||| A firewall inspects network traffic and blocks connections that do not match its rules.
+Give a plain explanation of firewalls. ||| A firewall inspects network traffic and blocks connections that do not match its rules.
+Explain public-key encryption simply. ||| Public-key cryptography uses one key to encrypt data and a separate private key to decrypt it.
+Summarize public-key encryption in one sentence. ||| Public-key cryptography uses one key to encrypt data and a separate private key to decrypt it.
+Why does public-key encryption matter? ||| Public-key cryptography uses one key to encrypt data and a separate private key to decrypt it.
+Give a plain explanation of public-key encryption. ||| Public-key cryptography uses one key to encrypt data and a separate private key to decrypt it.
+Explain bug reports simply. ||| List the exact steps to reproduce the bug, what you expected, and what actually happened.
+Summarize bug reports in one sentence. ||| List the exact steps to reproduce the bug, what you expected, and what actually happened.
+Why does bug reports matter? ||| List the exact steps to reproduce the bug, what you expected, and what actually happened.
+Give a plain explanation of bug reports. ||| List the exact steps to reproduce the bug, what you expected, and what actually happened.
+Explain backups simply. ||| Drives fail and files get deleted; a separate copy is the only reliable way to recover data.
+Summarize backups in one sentence. ||| Drives fail and files get deleted; a separate copy is the only reliable way to recover data.
+Why does backups matter? ||| Drives fail and files get deleted; a separate copy is the only reliable way to recover data.
+Give a plain explanation of backups. ||| Drives fail and files get deleted; a separate copy is the only reliable way to recover data.

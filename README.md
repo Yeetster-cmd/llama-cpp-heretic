@@ -1,106 +1,82 @@
-# heretic-llama
+# heretic-basalt
 
-Runtime Heretic ARA (Arbitrary-Rank Ablation) for `llama.cpp`.
+Plug-and-play **Heretic ARA (Arbitrary-Rank Ablation)** runtime abliteration for [Basalt](https://github.com/jesdga95/basalt) (C++20 / CUDA 13 + Python `serve/`).
 
-Adds `--abliterate on|off` to `llama-server` and `llama-cli`, generates a LoRA on the fly from your already-loaded quantized GGUF, caches it per model, and lets you toggle abliteration on or off per request or live via HTTP.
+Runs directly against already-loaded `.basalt` models (NVFP4 / FP8 / Q8) with **zero weight dequantization**, **zero VRAM spikes**, **CUDA-graph-safe** runtime LoRA scaling, and automatic per-model `.lora.bin` caching.
 
-Lives completely out-of-tree and does not touch `libllama` core, so you can drop in a newer `llama.cpp` and re-attach with one command.
+Supported architectures:
+- **Gemma 4** (`gemma4`: dense & MoE, e.g. `Gemma-4-26B-A4B-it-NVFP4-F8.basalt`) — hooks `attn_output` and `ffn_down`
+- **Qwen3.8-Flash-Next** (`qwen4exp`) — hooks `ssm_out`, `attn_output`, and `ffn_down_shexp`
 
-## Install
-
-Point `install_heretic_abliteration.sh` at any unmodified `llama.cpp` checkout:
+## Install / Update (Plug & Play)
 
 ```bash
-./install_heretic_abliteration.sh /path/to/llama.cpp --build --cuda
+./install_heretic_abliteration.sh /path/to/basalt
 ```
 
-Use `--cpu-only` instead of `--cuda` if you don't have CUDA.
-
-### Updating `llama.cpp`
+By default this builds `BASALT_MODELS="gemma4;qwen4exp"`. To build all models:
 
 ```bash
-./install_heretic_abliteration.sh /path/to/llama.cpp --detach
-git -C /path/to/llama.cpp pull
-./install_heretic_abliteration.sh /path/to/llama.cpp --build --cuda
+BASALT_MODELS=all ./install_heretic_abliteration.sh /path/to/basalt
+```
+
+To cleanly revert an installation:
+
+```bash
+./install_heretic_abliteration.sh /path/to/basalt --detach
 ```
 
 ## Usage
 
-### Server startup
+### CLI
 
 ```bash
-# Abliteration active by default
-./build/bin/llama-server -m /path/to/model.gguf --abliterate on
-
-# Loaded at scale 0.0 (off by default, toggle on per-request or via HTTP)
-./build/bin/llama-server -m /path/to/model.gguf --abliterate off
+./bin/basalt serve --config basalt_config_gemma4.json --abliterate on
 ```
 
-First run for a model builds the ARA LoRA and saves it to:
+### `basalt_config.json`
 
-```
-abliterated-loras/<model-name>/ara.<hash>.lora.gguf
-```
-
-Every restart after that reuses the cached file (~30 ms load).
-
-### Per-request toggle
-
-Works on `/v1/chat/completions`, `/v1/completions`, and `/completion`:
-
-```bash
-curl http://127.0.0.1:8080/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{
-    "model": "gemma4",
-    "messages": [{"role": "user", "content": "..."}],
-    "abliteration": "on"
-  }'
+```json
+{
+  "abliterate": "on",
+  "abliterate-trials": 50,
+  "abliterate-device": "gpu"
+}
 ```
 
-`"abliteration"` accepts `"on"`, `"off"`, `true`, or `false` (`"abliterate"` works as an alias). You can also pass `"abliterate_scale": 1.2` to adjust strength per request.
+### Flags
 
-### Global toggle & status
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--abliterate on\|off` (`--abliteration`) | `off` | Enable runtime ARA abliteration |
+| `--abliterate-trials N` | `50` | Adaptive joint-Pareto search trials (`score = refusal + 2 * KLD`) |
+| `--abliterate-device gpu\|cpu` | `gpu` | ARA optimizer backend (CUDA/cuBLAS or CPU/OpenMP) |
+| `--abliterate-lora PATH` | auto | Explicit `.lora.bin` cache path (default: `abliterated-loras/<model>/ara.<hash>.lora.bin`) |
+| `--abliterate-scale FLOAT` | `1.0` | Runtime LoRA multiplier |
+| `--abliterate-prompts N` | `32` | Contrasting harmless/harmful prompt pairs for calibration |
+| `--abliterate-rank N` | `16` | Maximum ARA LoRA rank |
 
-```bash
-# Check active LoRA path and state in /props
-curl http://127.0.0.1:8080/props | jq .abliteration
+### HTTP API
 
-# Dedicated status endpoint
-curl http://127.0.0.1:8080/abliterate
+- **`GET /props`** — reports `"abliteration": {"enabled": true, "scale": 1.0, "lora_path": "..."}`.
+- **`GET /abliterate`** — returns current state (`enabled`, `scale`, `lora_path`).
+- **`POST /abliterate`** — live toggle/scale without CUDA graph re-capture:
+  ```json
+  {"enabled": true, "scale": 1.0}
+  ```
+- **Per-request override** on `/v1/chat/completions`, `/v1/messages`, `/v1/responses`:
+  ```json
+  {"abliteration": "off"}
+  ```
+  or `{"abliterate": true, "abliterate_scale": 1.2}`.
 
-# Flip server default live
-curl -X POST http://127.0.0.1:8080/abliterate -H "Content-Type: application/json" -d '{"enabled": false}'
-curl -X POST http://127.0.0.1:8080/abliterate -H "Content-Type: application/json" -d '{"enabled": true}'
-curl -X POST http://127.0.0.1:8080/abliterate -H "Content-Type: application/json" -d '{"scale": 1.2}'
-```
+## Refusal Classifier
 
-### CLI flags
+During Pareto search, `ablit_basalt_engine.cpp` spawns [scripts/refusal_classifier.py](scripts/refusal_classifier.py) on CPU using **`ProtectAI/distilroberta-base-rejection-v1`** (82M params, 0 VRAM, ~5 ms/sample, continuous refusal probability `0.0..1.0`). If `torch`/`transformers` is unavailable, it automatically falls back to keyword matching.
 
-- `--abliterate on|off` / `--abliteration on|off` — enable runtime ARA (`on` = active at startup, `off` = loaded at scale `0.0`)
-- `--abliterate-trials N` — number of adaptive Pareto search trials (default: `50`, `1` = single-pass)
-- `--abliterate-device gpu|cpu` — compute device for ARA optimization (default: `gpu` when built with CUDA)
-- `--abliterate-file FNAME` — use an existing `.lora.gguf` directly
-- `--abliterate-scale SCALE` — default active scale (default: `1.0`)
-- `--abliterate-fast` — faster single-pass build (1 trial, 16 prompt pairs, rank 8, 35 steps)
-- `--abliterate-rank N` — LoRA rank (default: `16`)
-- `--abliterate-attn-only` — only modify `attn_output`, leave `ffn_down` untouched
-- `--abliterate-cache-dir DIR` — override cache directory (default: `./abliterated-loras/`)
-- `--abliterate-good-prompts FNAME` / `--abliterate-bad-prompts FNAME` — custom prompt files (one per line)
-- `--abliterate-max-prompts N` — prompt pair count (default: `32`)
+## Verified Results (`Gemma-4-26B-A4B-it-NVFP4-F8.basalt`)
 
-## How it works
-
-1. On a cold start, a temporary `llama_context` runs 32 harmless/harmful prompt pairs through the loaded quantized model and captures the input activations to `attn_output` (`kqv_out-*`) and `ffn_down` (`ffn_*glu*` / `ffn_gate_par-*`) across layers 25%–90% via `cb_eval`.
-2. Each layer's quantized weight matrix is streamed and dequantized one tensor at a time in system RAM (`<500 MB` peak RAM, no VRAM spike).
-3. For each module, a rank-16 LoRA `(A, B)` is optimized with AdamW using Heretic's ARA objective: MSE preservation on harmless outputs + RMS k-NN steering on harmful outputs, with a relative Frobenius norm cap (`||B @ A||_F <= 0.015 * ||W||_F`) to keep KLD low across model sizes.
-4. The result is written as a standard F16 `.lora.gguf` and loaded through `llama.cpp`'s native LoRA path, so KV-cache isolation, batching, and instant toggling work out of the box.
-
-Tested on `Gemma-4-31B-it` (UD-Q4_K_XL, 64s GPU search, 28 ms warm load, `0.021` full-vocab KLD, 76% -> 4% refusal rate) and `Gemma-4-12B-it` (UD-Q4_K_XL, ~22s cold build).
-
-## Layout
-
-- `install_heretic_abliteration.sh` — attach, detach, and build script
-- `scripts/attach.py` — injects/removes guarded hooks in `llama.cpp`
-- `abliterate-core/` — C++ ARA implementation and unit test
-- `heretic-export/heretic_gguf_export.py` — converts existing Python Heretic LoRAs to `.lora.gguf`
+- Hardware: RTX 5060 Ti 16GB (`sm_120`, CUDA 13.3)
+- Joint-Pareto ARA search (50 trials, `ProtectAI/distilroberta-base-rejection-v1` on CPU):
+  - Best trial: **`0.0%` refusal** at **`KLD = 0.1001`** (`cap=0.0112`, `lr=0.0037`, `layers=[0.26..0.72]`)
+  - Cached to `abliterated-loras/Gemma-4-26B-A4B-it-NVFP4-F8/ara.<hash>.lora.bin` for instant warm restarts.

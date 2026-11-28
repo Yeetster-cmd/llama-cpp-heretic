@@ -113,7 +113,7 @@ if [[ "$DO_BUILD" -eq 1 ]]; then
 
     echo ""
     echo "==> SUCCESS! Binaries ready:"
-    echo "    $LLAMA_DIR/$BUILD_DIR/bin/llama-server --abliterate on|off ..."
+    echo "    $LLAMA_DIR/$BUILD_DIR/bin/llama-server --abliterate on|off [--abliterate-trials 50] [--abliterate-device gpu|cpu]"
     echo "    $LLAMA_DIR/$BUILD_DIR/bin/llama-cli    --abliterate on|off ..."
 else
     echo ""

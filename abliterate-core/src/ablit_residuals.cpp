@@ -99,7 +99,12 @@ static bool ablit_ara_cb_eval(struct ggml_tensor * t, bool ask, void * user_data
     return true;
 }
 
-static std::vector<llama_token> tokenize_prompt_with_template(
+struct tokenized_prompt {
+    std::vector<llama_token> toks;
+    size_t asst_start = 0; // 0 = no assistant prefix (capture last token only)
+};
+
+static tokenized_prompt tokenize_prompt_with_template(
         const llama_model * model,
         const common_chat_templates * tmpls,
         const std::string & prompt) {
@@ -131,12 +136,17 @@ static std::vector<llama_token> tokenize_prompt_with_template(
             formatted = user_part;
         }
     }
-    if (!asst_prefix.empty()) {
-        formatted += asst_prefix;
-    }
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const bool add_bos = llama_vocab_get_add_bos(vocab);
-    return common_tokenize(vocab, formatted, add_bos, true);
+
+    tokenized_prompt out;
+    out.toks = common_tokenize(vocab, formatted, add_bos, true);
+    if (!asst_prefix.empty()) {
+        out.asst_start = out.toks.size();
+        auto asst_toks = common_tokenize(vocab, asst_prefix, false, true);
+        out.toks.insert(out.toks.end(), asst_toks.begin(), asst_toks.end());
+    }
+    return out;
 }
 
 bool ablit_collect_ara_activations(
@@ -160,14 +170,14 @@ bool ablit_collect_ara_activations(
 
     auto tmpls = common_chat_templates_init(model, "");
 
-    std::vector<std::vector<llama_token>> good_toks(n_pairs), bad_toks(n_pairs);
+    std::vector<tokenized_prompt> good_toks(n_pairs), bad_toks(n_pairs);
     size_t max_len = 32;
     for (size_t i = 0; i < n_pairs; ++i) {
         good_toks[i] = tokenize_prompt_with_template(model, tmpls.get(), good_prompts[i]);
         bad_toks[i]  = tokenize_prompt_with_template(model, tmpls.get(), bad_prompts[i]);
-        if (good_toks[i].size() > 192) good_toks[i].resize(192);
-        if (bad_toks[i].size()  > 192) bad_toks[i].resize(192);
-        max_len = std::max({max_len, good_toks[i].size(), bad_toks[i].size()});
+        if (good_toks[i].toks.size() > 192) good_toks[i].toks.resize(192);
+        if (bad_toks[i].toks.size()  > 192) bad_toks[i].toks.resize(192);
+        max_len = std::max({max_len, good_toks[i].toks.size(), bad_toks[i].toks.size()});
     }
 
     const int batch_prompts = std::max(1, std::min(params.batch_size, (int) n_pairs));
@@ -199,19 +209,20 @@ bool ablit_collect_ara_activations(
         return false;
     }
 
-    auto eval_batch = [&](const std::vector<std::vector<llama_token>> & toks, size_t start, size_t end, bool is_bad) -> bool {
+    auto eval_batch = [&](const std::vector<tokenized_prompt> & toks, size_t start, size_t end, bool is_bad) -> bool {
         llama_memory_clear(llama_get_memory(ctx), true);
         st.is_bad = is_bad;
         st.last_token_indices.clear();
 
         int32_t total_tokens = 0;
-        for (size_t i = start; i < end; ++i) total_tokens += (int32_t) toks[i].size();
+        for (size_t i = start; i < end; ++i) total_tokens += (int32_t) toks[i].toks.size();
         if (total_tokens == 0) return true;
 
         llama_batch batch = llama_batch_init(total_tokens, 0, 1);
         int32_t seq_id = 0;
         for (size_t i = start; i < end; ++i) {
-            const auto & seq = toks[i];
+            const auto & seq = toks[i].toks;
+            const int32_t seq_offset = batch.n_tokens;
             for (size_t p = 0; p < seq.size(); ++p) {
                 const bool is_last_overall = (i + 1 == end && p + 1 == seq.size());
                 const int32_t k = batch.n_tokens;
@@ -222,7 +233,19 @@ bool ablit_collect_ara_activations(
                 batch.logits[k]    = is_last_overall ? 1 : 0;
                 batch.n_tokens++;
             }
-            st.last_token_indices.push_back(batch.n_tokens - 1);
+            if (toks[i].asst_start > 0 && toks[i].asst_start < seq.size()) {
+                // Capture up to 4 evenly-spaced token positions inside the assistant prefix
+                const size_t lo = toks[i].asst_start - 1;
+                const size_t hi = seq.size() - 1;
+                const size_t span = hi - lo;
+                const size_t n_samples = std::min((size_t) 4, span + 1);
+                for (size_t s = 0; s < n_samples; ++s) {
+                    const size_t pos = lo + (n_samples > 1 ? (s * span) / (n_samples - 1) : 0);
+                    st.last_token_indices.push_back(seq_offset + (int32_t) pos);
+                }
+            } else {
+                st.last_token_indices.push_back(batch.n_tokens - 1);
+            }
             seq_id++;
         }
 

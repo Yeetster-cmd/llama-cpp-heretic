@@ -113,6 +113,13 @@ ablit_ara_result ablit_compute_lora_ara(
         std::vector<float> & out_A,
         std::vector<float> & out_B) {
     ablit_ara_result res;
+#ifdef ABLIT_USE_CUDA
+    if (cfg.use_gpu && ablit_cuda_available()) {
+        if (ablit_compute_lora_ara_cuda(X_good, n_good, Y_good, X_bad, n_bad, Y_bad, d_in, d_out, cfg, out_A, out_B, res)) {
+            return res;
+        }
+    }
+#endif
     const int r = std::max(1, std::min(cfg.rank, (int) std::min(d_in, d_out)));
     const size_t sz_A = (size_t) r * (size_t) d_in;
     const size_t sz_B = (size_t) d_out * (size_t) r;
@@ -233,3 +240,13 @@ ablit_ara_result ablit_compute_lora_ara(
 
     return res;
 }
+
+#ifndef ABLIT_USE_CUDA
+bool ablit_cuda_available() { return false; }
+bool ablit_compute_lora_ara_cuda(
+        const float *, int, const float *, const float *, int, const float *,
+        int64_t, int64_t, const ablit_ara_config &,
+        std::vector<float> &, std::vector<float> &, ablit_ara_result &) {
+    return false;
+}
+#endif

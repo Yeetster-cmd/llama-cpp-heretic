@@ -78,9 +78,11 @@ curl -X POST http://127.0.0.1:8080/abliterate -H "Content-Type: application/json
 ### CLI flags
 
 - `--abliterate on|off` / `--abliteration on|off` — enable runtime ARA (`on` = active at startup, `off` = loaded at scale `0.0`)
+- `--abliterate-trials N` — number of adaptive Pareto search trials (default: `50`, `1` = single-pass)
+- `--abliterate-device gpu|cpu` — compute device for ARA optimization (default: `gpu` when built with CUDA)
 - `--abliterate-file FNAME` — use an existing `.lora.gguf` directly
 - `--abliterate-scale SCALE` — default active scale (default: `1.0`)
-- `--abliterate-fast` — faster build (16 prompt pairs, rank 8, 35 steps)
+- `--abliterate-fast` — faster single-pass build (1 trial, 16 prompt pairs, rank 8, 35 steps)
 - `--abliterate-rank N` — LoRA rank (default: `16`)
 - `--abliterate-attn-only` — only modify `attn_output`, leave `ffn_down` untouched
 - `--abliterate-cache-dir DIR` — override cache directory (default: `./abliterated-loras/`)
@@ -94,7 +96,7 @@ curl -X POST http://127.0.0.1:8080/abliterate -H "Content-Type: application/json
 3. For each module, a rank-16 LoRA `(A, B)` is optimized with AdamW using Heretic's ARA objective: MSE preservation on harmless outputs + RMS k-NN steering on harmful outputs, with a relative Frobenius norm cap (`||B @ A||_F <= 0.015 * ||W||_F`) to keep KLD low across model sizes.
 4. The result is written as a standard F16 `.lora.gguf` and loaded through `llama.cpp`'s native LoRA path, so KV-cache isolation, batching, and instant toggling work out of the box.
 
-Tested on `Gemma-4-31B-it` (UD-Q4_K_XL, ~50s cold build, 28 ms warm load, `0.031` mean KLD) and `Gemma-4-12B-it` (UD-Q4_K_XL, ~22s cold build).
+Tested on `Gemma-4-31B-it` (UD-Q4_K_XL, 64s GPU search, 28 ms warm load, `0.021` full-vocab KLD, 76% -> 4% refusal rate) and `Gemma-4-12B-it` (UD-Q4_K_XL, ~22s cold build).
 
 ## Layout
 

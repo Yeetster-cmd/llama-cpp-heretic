@@ -2,6 +2,7 @@
 
 #include "ablit_params.h"
 
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,7 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
             params.abliteration.enabled = true;
             params.abliteration.file = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
         {"--abliterate-scale"}, "SCALE",
@@ -38,28 +39,39 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
         [](common_params & params, const std::string & value) {
             params.abliteration.scale = std::stof(value);
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
-        {"--abliterate-init-without-apply"},
-        "prepare/load abliteration at startup with initial scale 0.0 (toggle on via POST /abliterate or per-request)",
-        [](common_params & params) {
-            params.abliteration.enabled = true;
-            params.abliteration.init_without_apply = true;
+        {"--abliterate-trials"}, "N",
+        "number of adaptive Pareto search trials to optimize refusal rate & KLD (default: 50, 1 = single-pass)",
+        [](common_params & params, int value) {
+            params.abliteration.trials = value > 0 ? value : 1;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+
+    add_opt(common_arg(
+        {"--abliterate-device"}, "gpu|cpu",
+        "compute device for ARA LoRA optimization: 'gpu' (CUDA/cuBLAS, default) or 'cpu' (OpenMP)",
+        [](common_params & params, const std::string & value) {
+            if (value != "gpu" && value != "cpu") {
+                throw std::invalid_argument("invalid value for --abliterate-device: expected 'gpu' or 'cpu'");
+            }
+            params.abliteration.device = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
         {"--abliterate-fast"},
-        "fast ARA preset: 16 prompt pairs, rank 8, 35 optimization steps",
+        "fast single-pass ARA preset: 1 trial, 16 prompt pairs, rank 8, 35 steps",
         [](common_params & params) {
             params.abliteration.enabled = true;
             params.abliteration.fast_preset = true;
+            params.abliteration.trials = 1;
             params.abliteration.max_prompts = 16;
             params.abliteration.lora_rank = 8;
             params.abliteration.ara_steps = 35;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
         {"--abliterate-rank"}, "N",
@@ -67,7 +79,7 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
         [](common_params & params, int value) {
             params.abliteration.lora_rank = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
         {"--abliterate-attn-only"},
@@ -75,7 +87,7 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
         [](common_params & params) {
             params.abliteration.attn_only = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
         {"--abliterate-good-prompts"}, "FNAME",
@@ -83,7 +95,7 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
         [](common_params & params, const std::string & value) {
             params.abliteration.good_prompts_file = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
         {"--abliterate-bad-prompts"}, "FNAME",
@@ -91,15 +103,15 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
         [](common_params & params, const std::string & value) {
             params.abliteration.bad_prompts_file = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
         {"--abliterate-cache-dir"}, "DIR",
-        "directory to export/cache .heretic.ara.lora.gguf files (default: ./abliterated-loras/)",
+        "root directory for per-model cached .lora.gguf files (default: ./abliterated-loras/)",
         [](common_params & params, const std::string & value) {
             params.abliteration.cache_dir = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
         {"--abliterate-max-prompts"}, "N",
@@ -107,7 +119,7 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
         [](common_params & params, int value) {
             params.abliteration.max_prompts = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 }
 
 inline void ablit_register_args(common_params_context & ctx_arg, common_params & /*params*/) {

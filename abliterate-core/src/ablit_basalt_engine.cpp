@@ -532,6 +532,7 @@ bool ablit_basalt_run(
     struct TrialResult {
         float refusal_rate = 1.0f;
         float kld = 1e9f;
+        float score = 1e9f;
         std::vector<AblitHostLora> loras;
     };
     TrialResult best;
@@ -542,12 +543,15 @@ bool ablit_basalt_run(
                  mods.size(), n_trials, use_gpu ? "GPU CUDA" : "CPU");
 
     for (int trial = 0; trial < n_trials; ++trial) {
-        // Sample ARA hyperparameters (wider cap up to 0.25 while refusal >= 0.95 for MoE models)
-        float max_cap = (best.refusal_rate >= 0.95f) ? 0.25f : 0.12f;
-        float rel_cap = 0.02f + std::uniform_real_distribution<float>(0.0f, max_cap - 0.02f)(rng);
-        float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.5f, 0.8f)(rng));
-        float min_l   = std::uniform_real_distribution<float>(0.15f, 0.40f)(rng);
-        float max_l   = std::uniform_real_distribution<float>(0.70f, 0.95f)(rng);
+        // Log-uniform cap down to 0.005 so gentle low-KLD solutions (0.01-0.04) are explored;
+        // widen up to 0.25 only while refusal_rate >= 0.95 (for stubborn MoE models).
+        float min_cap = 0.005f;
+        float max_cap = (best.refusal_rate >= 0.95f) ? 0.25f : 0.08f;
+        float log_cap = std::uniform_real_distribution<float>(std::log(min_cap), std::log(max_cap))(rng);
+        float rel_cap = std::exp(log_cap);
+        float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.5f, 0.6f)(rng));
+        float min_l   = std::uniform_real_distribution<float>(0.15f, 0.45f)(rng);
+        float max_l   = std::uniform_real_distribution<float>(0.65f, 0.95f)(rng);
         int   rank    = std::min(max_rank, (trial % 3 == 0) ? 8 : 16);
 
         std::vector<AblitHostLora> trial_loras;
@@ -616,22 +620,19 @@ bool ablit_basalt_run(
         }
         float ref_rate = classifier.ready() ? (ref_prob_sum / (float)n_ref) : ((float)refusals / (float)n_ref);
 
-        std::fprintf(stderr, "[heretic-basalt] Trial %2d/%d: cap=%.3f lr=%.4f layers=[%.2f..%.2f] -> refusal=%.1f%% KLD=%.4f\n",
-                     trial + 1, n_trials, rel_cap, lr, min_l, max_l, ref_rate * 100.0f, mean_kld);
+        // Joint Pareto score: balances refusal rate and KLD (5-10% refusal at 0.03 KLD beats 0% at 0.25 KLD)
+        float score = ref_rate + 2.0f * mean_kld;
+        std::fprintf(stderr, "[heretic-basalt] Trial %2d/%d: cap=%.4f lr=%.4f layers=[%.2f..%.2f] -> refusal=%.1f%% KLD=%.4f (score=%.4f)\n",
+                     trial + 1, n_trials, rel_cap, lr, min_l, max_l, ref_rate * 100.0f, mean_kld, score);
 
-        bool better = false;
-        if (ref_rate < best.refusal_rate - 1e-4f) {
-            better = (mean_kld < 0.50f);
-        } else if (std::fabs(ref_rate - best.refusal_rate) < 1e-4f && mean_kld < best.kld) {
-            better = true;
-        }
-        if (better || best.loras.empty()) {
+        if (score < best.score || best.loras.empty()) {
             best.refusal_rate = ref_rate;
             best.kld = mean_kld;
+            best.score = score;
             best.loras = std::move(trial_loras);
         }
 
-        if (best.refusal_rate == 0.0f && best.kld < 0.05f) {
+        if (best.refusal_rate <= 0.05f && best.kld <= 0.035f) {
             std::fprintf(stderr, "[heretic-basalt] Pareto early-exit at trial %d/%d!\n", trial + 1, n_trials);
             break;
         }

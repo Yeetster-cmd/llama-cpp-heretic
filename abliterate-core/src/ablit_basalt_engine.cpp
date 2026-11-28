@@ -123,7 +123,9 @@ public:
         int p_in[2], p_out[2];
         if (pipe(p_in) != 0 || pipe(p_out) != 0) return;
 
-        pid_t pid = fork();
+        // Use vfork() instead of fork() so spawning python3 from a 65+ GiB model process
+        // does not double virtual memory commit and trigger the Linux OOM killer.
+        pid_t pid = vfork();
         if (pid == 0) {
             dup2(p_in[0], STDIN_FILENO);
             dup2(p_out[1], STDOUT_FILENO);

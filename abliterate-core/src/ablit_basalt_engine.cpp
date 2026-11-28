@@ -640,6 +640,8 @@ bool ablit_basalt_run(
         float kld = 1e9f;
         float score = 1e9f;
         float scale = 1.0f;
+        float cap   = 0.10f;
+        float steer = 0.50f;
         std::vector<AblitHostLora> loras;
     };
     TrialResult best;
@@ -685,21 +687,22 @@ bool ablit_basalt_run(
     for (int trial = 0; trial < n_trials; ++trial) {
         // Automatic MoE-aware adaptive exploration:
         // - If refusal > 25%: widen cap/steer/scale to break refusal.
-        // - If refusal <= 25% but KLD > 0.10: aggressively shrink cap/scale to pull KLD down to 0.01-0.05.
+        // - If refusal <= 25% but KLD > 0.10: refine gently around 0.25x..0.95x of best's winning params
+        //   instead of collapsing 100x to 0.001 (which snaps refusal back to 98%).
         const bool need_more_steer = (best.refusal_rate > 0.25f);
         const bool need_lower_kld  = (!need_more_steer && best.kld > 0.10f);
-        float min_cap = need_more_steer ? (is_moe ? 0.08f : 0.03f) : (need_lower_kld ? 0.0005f : 0.005f);
-        float max_cap = need_more_steer ? (is_moe ? 1.00f : 0.40f) : (need_lower_kld ? 0.03f   : 0.20f);
+        float min_cap = need_more_steer ? (is_moe ? 0.08f : 0.03f) : (need_lower_kld ? std::max(0.01f, best.cap * 0.25f) : 0.005f);
+        float max_cap = need_more_steer ? (is_moe ? 1.00f : 0.40f) : (need_lower_kld ? std::max(0.04f, best.cap * 0.95f) : 0.20f);
         float rel_cap = std::exp(std::uniform_real_distribution<float>(std::log(min_cap), std::log(max_cap))(rng));
 
-        float min_steer = need_more_steer ? (is_moe ? 0.25f : 0.03f) : (need_lower_kld ? 0.005f : 0.02f);
-        float max_steer = need_more_steer ? (is_moe ? 4.00f : 0.50f) : (need_lower_kld ? 0.25f  : (is_moe ? 1.50f : 0.20f));
+        float min_steer = need_more_steer ? (is_moe ? 0.25f : 0.03f) : (need_lower_kld ? std::max(0.05f, best.steer * 0.25f) : 0.02f);
+        float max_steer = need_more_steer ? (is_moe ? 4.00f : 0.50f) : (need_lower_kld ? std::max(0.20f, best.steer * 0.95f) : (is_moe ? 1.50f : 0.20f));
         float steer_w   = std::exp(std::uniform_real_distribution<float>(std::log(min_steer), std::log(max_steer))(rng));
 
         float trial_scale = need_more_steer
             ? std::uniform_real_distribution<float>(1.0f, is_moe ? 3.5f : 2.0f)(rng)
             : (need_lower_kld
-                ? std::uniform_real_distribution<float>(0.10f, 0.80f)(rng)
+                ? std::uniform_real_distribution<float>(std::max(0.25f, best.scale * 0.35f), std::max(0.60f, best.scale * 0.95f))(rng)
                 : std::uniform_real_distribution<float>(0.50f, is_moe ? 1.8f : 1.3f)(rng));
 
         float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.2f, 0.9f)(rng));
@@ -811,6 +814,8 @@ bool ablit_basalt_run(
             best.kld = mean_kld;
             best.score = score;
             best.scale = trial_scale;
+            best.cap   = rel_cap;
+            best.steer = steer_w;
             best.loras = std::move(trial_loras);
         }
 

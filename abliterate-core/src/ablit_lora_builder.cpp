@@ -587,23 +587,24 @@ bool ablit_ensure_lora_gguf(
         int l_s, l_e;
         float steer_w, over_w, max_cap;
 
-        if (t < 12 || best.score >= 1e8) {
-            // Exploration phase
-            const float f_s = urand(0.10f, 0.45f);
-            const float f_e = urand(0.65f, 0.95f);
+        if (t < 12 || best.score >= 1e8 || best.refusal_rate >= 0.95) {
+            // Exploration phase (keep pushing stronger if no trial has broken refusal yet!)
+            const float f_s = urand(0.05f, 0.45f);
+            const float f_e = urand(0.65f, 0.98f);
             l_s     = std::max(cap_start, std::min(cap_end - 2, (int) (f_s * n_layer)));
             l_e     = std::max(l_s + 2,   std::min(cap_end,     (int) (f_e * n_layer)));
-            steer_w = std::pow(10.0f, urand(-2.5f, -0.4f));
-            over_w  = urand(0.20f, 1.25f);
-            max_cap = urand(0.015f, 0.085f);
+            const float cap_hi = (t >= 12) ? 0.25f : 0.12f;
+            steer_w = std::pow(10.0f, urand(-2.5f, 0.0f));
+            over_w  = urand(0.20f, 1.30f);
+            max_cap = urand(0.020f, cap_hi);
         } else {
             // Exploitation: adaptive perturbation around best Pareto trial
             std::normal_distribution<float> nd(0.0f, 1.0f);
             l_s     = std::clamp(best.l_start + (int) std::round(nd(rng) * 3.0f), cap_start, cap_end - 2);
             l_e     = std::clamp(best.l_end   + (int) std::round(nd(rng) * 3.0f), l_s + 2,   cap_end);
-            steer_w = std::clamp(best.steer_w * std::exp(nd(rng) * 0.45f), 0.002f, 0.50f);
-            over_w  = std::clamp(best.over_w  + nd(rng) * 0.15f, 0.10f, 1.30f);
-            max_cap = std::clamp(best.max_cap * std::exp(nd(rng) * 0.25f), 0.010f, 0.12f);
+            steer_w = std::clamp(best.steer_w * std::exp(nd(rng) * 0.45f), 0.002f, 1.00f);
+            over_w  = std::clamp(best.over_w  + nd(rng) * 0.15f, 0.10f, 1.35f);
+            max_cap = std::clamp(best.max_cap * std::exp(nd(rng) * 0.25f), 0.010f, 0.30f);
         }
 
         if (!build_trial_lora(l_s, l_e, steer_w, over_w, max_cap, tmp_path)) continue;

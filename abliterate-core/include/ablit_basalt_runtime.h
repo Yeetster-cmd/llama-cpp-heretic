@@ -80,6 +80,11 @@ public:
     void hook_bf16(int layer, int kind, const void* x_bf16, float* y_f32,
                    int rows, int d_in, int d_out, void* stream);
 
+    // CUDA-graph-capturable hook for pre-captured verify graphs (e.g. qwen4exp).
+    // Always launches lightweight device-guarded kernels (no-op when *d_scale == 0 and *d_cap_on == 0).
+    void hook_graph_f32(int layer, int kind, const float* x_f32, float* y_f32,
+                        int rows, int d_in, int d_out, void* stream);
+
     // Binary cache I/O (.lora.bin)
     static bool save_lora_bin(const std::string& path,
                               const std::vector<AblitHostLora>& loras,
@@ -111,6 +116,20 @@ private:
     std::vector<AblitLayerLora> loras_;
     int max_layers_ = 0;
 
+    // Device-side indirect tables for pre-captured CUDA graphs (up to 128 layers * 2 mods = 256 slots)
+    static constexpr int kMaxGraphSlots = 256;
+    float** d_slot_A_    = nullptr;
+    float** d_slot_B_    = nullptr;
+    int*    d_slot_rank_ = nullptr;
+    int*    d_cap_on_    = nullptr;
+    int*    d_cap_row_   = nullptr;
+    struct GraphCapSlot {
+        int layer = -1, kind = 0, d_in = 0, d_out = 0;
+        float* d_x = nullptr;
+        float* d_y = nullptr;
+    };
+    GraphCapSlot graph_caps_[kMaxGraphSlots];
+
     // Capture state
     bool capturing_ = false;
     int capture_row_ = -1;
@@ -132,6 +151,11 @@ inline void ablit_hook_bf16(int layer, int kind, const void* x_bf16, float* y_f3
     if (rt.is_capturing() || rt.has_loras()) {
         rt.hook_bf16(layer, kind, x_bf16, y_f32, rows, d_in, d_out, stream);
     }
+}
+
+inline void ablit_hook_graph_f32(int layer, int kind, const float* x_f32, float* y_f32,
+                                 int rows, int d_in, int d_out, void* stream) {
+    AblitRuntime::instance().hook_graph_f32(layer, kind, x_f32, y_f32, rows, d_in, d_out, stream);
 }
 
 } // namespace heretic

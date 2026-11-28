@@ -351,6 +351,25 @@ def main() -> int:
          '    }'),
     ], args.detach, args.check)
 
+    # 13. src/models/qwen4exp/decode/verify/record_gdn.cpp & record_qsa.cpp (CUDA-graph-safe hooks)
+    ok &= patch_file(root / "src/models/qwen4exp/decode/verify/record_gdn.cpp", [
+        ("after",
+         '#include "record.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("after",
+         "dense_proj(4, wout->native_type, wout->native_data, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);",
+         "    heretic::ablit_hook_graph_f32((int)l, heretic::ABLIT_MOD_ATTN_O, v_.y_, v_.bo_, n, (int)ZV, (int)N, cs);"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/qwen4exp/decode/verify/record_qsa.cpp", [
+        ("after",
+         '#include "record.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("after",
+         "dense_proj(16, wo->native_type, wo->native_data, v_.xq_, v_.bo_, (int) (NH * HD), (int) N, n, cs);",
+         "    heretic::ablit_hook_graph_f32((int)l, heretic::ABLIT_MOD_ATTN_O, v_.attn32_, v_.bo_, n, (int)(NH * HD), (int)N, cs);"),
+    ], args.detach, args.check)
+
     return 0 if ok else 1
 
 

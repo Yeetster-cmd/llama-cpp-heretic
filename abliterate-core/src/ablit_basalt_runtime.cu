@@ -93,6 +93,78 @@ __global__ void bf16_to_f32_row_kernel(const __nv_bfloat16* src, float* dst, int
     if (i < n) dst[i] = __bfloat162float(src[i]);
 }
 
+__global__ void graph_capture_f32_kernel(
+    const float* __restrict__ x, const float* __restrict__ y,
+    float* __restrict__ cap_x, float* __restrict__ cap_y,
+    const int* __restrict__ d_cap_on, const int* __restrict__ d_cap_row,
+    int rows, int d_in, int d_out)
+{
+    if (*d_cap_on == 0) return;
+    int r = *d_cap_row;
+    if (r < 0 || r >= rows) r = rows - 1;
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < d_in)  cap_x[i] = x[(size_t)r * d_in + i];
+    if (i < d_out) cap_y[i] = y[(size_t)r * d_out + i];
+}
+
+__global__ void graph_lora_proj_a_f32_kernel(
+    const float* __restrict__ x,
+    float* const* __restrict__ slot_A,
+    const int* __restrict__ slot_rank,
+    float* __restrict__ h,
+    const float* __restrict__ d_scale,
+    int slot, int rows, int d_in)
+{
+    if (*d_scale == 0.0f) return;
+    int rank = slot_rank[slot];
+    if (rank <= 0) return;
+    const float* A = slot_A[slot];
+    if (!A) return;
+    int row = blockIdx.y;
+    int r   = blockIdx.x;
+    if (row >= rows || r >= rank) return;
+
+    const float* x_row = x + (size_t)row * d_in;
+    const float* a_row = A + (size_t)r * d_in;
+    float sum = 0.0f;
+    for (int k = threadIdx.x; k < d_in; k += blockDim.x) sum += x_row[k] * a_row[k];
+    for (int off = 16; off > 0; off >>= 1) sum += __shfl_down_sync(0xffffffffu, sum, off);
+    __shared__ float smem[8];
+    int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    if (lane == 0) smem[warp] = sum;
+    __syncthreads();
+    if (warp == 0) {
+        int nw = (blockDim.x + 31) >> 5;
+        float v = (lane < nw) ? smem[lane] : 0.0f;
+        for (int off = 16; off > 0; off >>= 1) v += __shfl_down_sync(0xffffffffu, v, off);
+        if (lane == 0) h[(size_t)row * rank + r] = v;
+    }
+}
+
+__global__ void graph_lora_proj_b_add_kernel(
+    const float* __restrict__ h,
+    float* const* __restrict__ slot_B,
+    const int* __restrict__ slot_rank,
+    float* __restrict__ y,
+    const float* __restrict__ d_scale,
+    int slot, int rows, int d_out)
+{
+    float scale = *d_scale;
+    if (scale == 0.0f) return;
+    int rank = slot_rank[slot];
+    if (rank <= 0) return;
+    const float* B = slot_B[slot];
+    if (!B) return;
+    int o   = blockIdx.x * blockDim.x + threadIdx.x;
+    int row = blockIdx.y;
+    if (row >= rows || o >= d_out) return;
+    const float* h_row = h + (size_t)row * rank;
+    const float* b_row = B + (size_t)o * rank;
+    float acc = 0.0f;
+    for (int r = 0; r < rank; ++r) acc += b_row[r] * h_row[r];
+    y[(size_t)row * d_out + o] += scale * acc;
+}
+
 } // namespace
 
 AblitRuntime& AblitRuntime::instance() {
@@ -118,9 +190,22 @@ void AblitRuntime::init(int device_id) {
     float zero = 0.0f;
     cudaMemcpy(d_scale_, &zero, sizeof(float), cudaMemcpyHostToDevice);
 
-    // Pre-allocate scratch for up to 2048 rows * 64 rank (512 KB)
+    // Pre-allocate scratch for up to 2048 rows * 64 rank (512 KB) + graph capture pool (16 MB)
     tmp_h_cap_ = 2048 * 64;
-    cudaMalloc(&d_tmp_h_, tmp_h_cap_ * sizeof(float));
+    cudaMalloc(&d_tmp_h_, (tmp_h_cap_ + (size_t)kMaxGraphSlots * 16384) * sizeof(float));
+
+    // Pre-allocate indirect slot tables for pre-captured CUDA graphs
+    cudaMalloc(&d_slot_A_, kMaxGraphSlots * sizeof(float*));
+    cudaMalloc(&d_slot_B_, kMaxGraphSlots * sizeof(float*));
+    cudaMalloc(&d_slot_rank_, kMaxGraphSlots * sizeof(int));
+    cudaMemset(d_slot_A_, 0, kMaxGraphSlots * sizeof(float*));
+    cudaMemset(d_slot_B_, 0, kMaxGraphSlots * sizeof(float*));
+    cudaMemset(d_slot_rank_, 0, kMaxGraphSlots * sizeof(int));
+    cudaMalloc(&d_cap_on_, sizeof(int));
+    cudaMalloc(&d_cap_row_, sizeof(int));
+    int iz = 0;
+    cudaMemcpy(d_cap_on_, &iz, sizeof(int), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_cap_row_, &iz, sizeof(int), cudaMemcpyHostToDevice);
     initialized_ = true;
 }
 
@@ -175,6 +260,17 @@ bool AblitRuntime::upload_loras(const std::vector<AblitHostLora>& host_loras, fl
 
     default_scale_ = initial_scale;
     enabled_ = (initial_scale != 0.0f);
+    // Sync device indirect tables for pre-captured CUDA graphs
+    std::vector<float*> hA(kMaxGraphSlots, nullptr), hB(kMaxGraphSlots, nullptr);
+    std::vector<int> hR(kMaxGraphSlots, 0);
+    for (size_t i = 0; i < loras_.size() && i < (size_t)kMaxGraphSlots; ++i) {
+        hA[i] = loras_[i].d_A;
+        hB[i] = loras_[i].d_B;
+        hR[i] = loras_[i].rank;
+    }
+    cudaMemcpy(d_slot_A_, hA.data(), kMaxGraphSlots * sizeof(float*), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_slot_B_, hB.data(), kMaxGraphSlots * sizeof(float*), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_slot_rank_, hR.data(), kMaxGraphSlots * sizeof(int), cudaMemcpyHostToDevice);
     set_scale(initial_scale);
     return has_any_lora_;
 }
@@ -195,14 +291,67 @@ void AblitRuntime::set_enabled(bool en) {
 }
 
 void AblitRuntime::begin_capture(int target_row) {
+    if (!initialized_) init();
     capturing_ = true;
     capture_row_ = target_row;
     captured_.clear();
+    int one = 1;
+    cudaMemcpy(d_cap_on_, &one, sizeof(int), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_cap_row_, &target_row, sizeof(int), cudaMemcpyHostToDevice);
 }
 
 void AblitRuntime::end_capture() {
     capturing_ = false;
     capture_row_ = -1;
+    int zero = 0;
+    if (d_cap_on_) cudaMemcpy(d_cap_on_, &zero, sizeof(int), cudaMemcpyHostToDevice);
+    // Collect any graph-captured slots if direct capture didn't populate them
+    if (captured_.empty()) {
+        cudaDeviceSynchronize();
+        for (int i = 0; i < kMaxGraphSlots; ++i) {
+            auto& gs = graph_caps_[i];
+            if (gs.layer >= 0 && gs.d_x && gs.d_y) {
+                AblitCapturedPair p;
+                p.layer = gs.layer;
+                p.kind  = gs.kind;
+                p.d_in  = gs.d_in;
+                p.d_out = gs.d_out;
+                p.x_in.resize(gs.d_in);
+                p.y_out.resize(gs.d_out);
+                cudaMemcpy(p.x_in.data(), gs.d_x, (size_t)gs.d_in * sizeof(float), cudaMemcpyDeviceToHost);
+                cudaMemcpy(p.y_out.data(), gs.d_y, (size_t)gs.d_out * sizeof(float), cudaMemcpyDeviceToHost);
+                captured_.push_back(std::move(p));
+            }
+        }
+    }
+}
+
+void AblitRuntime::hook_graph_f32(int layer, int kind, const float* x_f32, float* y_f32,
+                                  int rows, int d_in, int d_out, void* stream) {
+    if (!initialized_) init();
+    int slot = layer * ABLIT_MAX_MODS + kind;
+    if (slot < 0 || slot >= kMaxGraphSlots) return;
+    cudaStream_t s = (cudaStream_t)stream;
+
+    auto& gs = graph_caps_[slot];
+    if (gs.d_x == nullptr && d_in <= 8192 && d_out <= 8192) {
+        gs.layer = layer; gs.kind = kind; gs.d_in = d_in; gs.d_out = d_out;
+        // Use pre-allocated pool offset (no cudaMalloc during CUDA graph capture!)
+        gs.d_x = d_tmp_h_ + tmp_h_cap_ + (size_t)slot * 16384;
+        gs.d_y = gs.d_x + 8192;
+    }
+    if (gs.d_x && gs.d_y) {
+        int nmax = (d_in > d_out) ? d_in : d_out;
+        graph_capture_f32_kernel<<<(nmax + 255) / 256, 256, 0, s>>>(
+            x_f32, y_f32, gs.d_x, gs.d_y, d_cap_on_, d_cap_row_, rows, d_in, d_out);
+    }
+
+    dim3 grid_a(32, rows); // up to rank 32
+    graph_lora_proj_a_f32_kernel<<<grid_a, 256, 0, s>>>(
+        x_f32, d_slot_A_, d_slot_rank_, d_tmp_h_, d_scale_, slot, rows, d_in);
+    dim3 grid_b((d_out + 255) / 256, rows);
+    graph_lora_proj_b_add_kernel<<<grid_b, 256, 0, s>>>(
+        d_tmp_h_, d_slot_B_, d_slot_rank_, y_f32, d_scale_, slot, rows, d_out);
 }
 
 const AblitLayerLora* AblitRuntime::find_lora(int layer, int kind) const {

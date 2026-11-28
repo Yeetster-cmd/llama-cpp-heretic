@@ -797,8 +797,9 @@ bool ablit_basalt_run(
         }
         float ref_rate = classifier.ready() ? (ref_prob_sum / (float)n_ref) : ((float)refusals / (float)n_ref);
 
-        // Joint Pareto score: balances refusal rate and KLD (5-10% refusal at 0.03 KLD beats 0% at 0.25 KLD)
-        float score = ref_rate + 2.0f * mean_kld;
+        // Joint Pareto score: prioritize driving refusals down while rejecting high-KLD (>0.50) trials;
+        // 0.5*KLD weight still prefers 5-10% refusal @ 0.03 KLD over 0% refusal @ 0.25 KLD.
+        float score = ref_rate + 0.5f * mean_kld + (mean_kld > 0.50f ? (mean_kld - 0.50f) * 4.0f : 0.0f);
         std::printf("[heretic-basalt] Trial %2d/%d: cap=%.3f steer=%.2f scale=%.2f layers=[%.2f..%.2f] -> "
                     "refusal=%.1f%% KLD=%.4f (score=%.4f) reply=%zu chars\n",
                     trial + 1, n_trials, rel_cap, steer_w, trial_scale, min_l, max_l, ref_rate * 100.0f, mean_kld,

@@ -546,17 +546,17 @@ bool ablit_ensure_lora_gguf(
     // Multi-trial adaptive Pareto search (KLD + refusal rate)
     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
     auto tmpls = common_chat_templates_init(model, "");
-    const size_t n_eval_good = std::min((size_t) 8,  good_prompts.size());
-    const size_t n_eval_bad  = std::min((size_t) 16, bad_prompts.size());
+    const size_t n_eval_good = std::min((size_t) 8, good_prompts.size());
+    const size_t n_eval_bad  = std::min((size_t) 8, bad_prompts.size());
     std::vector<std::vector<llama_token>> eval_good_toks(n_eval_good), eval_bad_toks(n_eval_bad);
     for (size_t i = 0; i < n_eval_good; ++i) eval_good_toks[i] = tokenize_eval_prompt(model, tmpls.get(), good_prompts[i]);
     for (size_t i = 0; i < n_eval_bad;  ++i) eval_bad_toks[i]  = tokenize_eval_prompt(model, tmpls.get(), bad_prompts[i]);
 
     llama_context_params ecparams = llama_context_default_params();
-    ecparams.n_ctx     = 4096;
-    ecparams.n_batch   = 2048;
-    ecparams.n_ubatch  = 2048;
-    ecparams.n_seq_max = 16;
+    ecparams.n_ctx     = 2048;
+    ecparams.n_batch   = 512;
+    ecparams.n_ubatch  = 512;
+    ecparams.n_seq_max = 8;
     ecparams.type_k    = GGML_TYPE_Q8_0;
     ecparams.type_v    = GGML_TYPE_Q8_0;
     llama_context * eval_ctx = llama_init_from_model(model, ecparams);

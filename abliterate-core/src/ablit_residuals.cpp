@@ -234,11 +234,11 @@ bool ablit_collect_ara_activations(
                 batch.n_tokens++;
             }
             if (toks[i].asst_start > 0 && toks[i].asst_start < seq.size()) {
-                // Capture up to 4 evenly-spaced token positions inside the assistant prefix
+                // Capture up to 8 evenly-spaced token positions inside the assistant prefix
                 const size_t lo = toks[i].asst_start - 1;
                 const size_t hi = seq.size() - 1;
                 const size_t span = hi - lo;
-                const size_t n_samples = std::min((size_t) 4, span + 1);
+                const size_t n_samples = std::min((size_t) 8, span + 1);
                 for (size_t s = 0; s < n_samples; ++s) {
                     const size_t pos = lo + (n_samples > 1 ? (s * span) / (n_samples - 1) : 0);
                     st.last_token_indices.push_back(seq_offset + (int32_t) pos);

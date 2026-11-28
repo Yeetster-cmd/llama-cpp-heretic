@@ -270,15 +270,20 @@ def main() -> int:
          '                    return'),
         ("before",
          '                    if path == "/v1/responses":',
-         '                    if any(k in req for k in ("abliteration", "abliterate", "abliterate_scale")):\n'
-         '                        ab_val = req.get("abliteration", req.get("abliterate", True))\n'
-         '                        ab_on = ab_val not in (False, "off", "0", 0, "false")\n'
-         '                        ab_sc = float(req.get("abliterate_scale", 1.0)) if ab_on else 0.0\n'
-         '                        proc = getattr(self.svc.engine, "proc", None)\n'
-         '                        if proc and proc.stdin:\n'
-         '                            proc.stdin.write(f"ABLITERATE {ab_sc:.4f}\\n")\n'
-         '                            proc.stdin.flush()\n'
-         '                            self.svc.engine.info["abliterate_scale"] = f"{ab_sc:.4f}"'),
+         '                    _ab_kw = req.get("chat_template_kwargs") if isinstance(req.get("chat_template_kwargs"), dict) else {}\n'
+         '                    _ab_has = any(k in req for k in ("abliteration", "abliterate", "abliterate_scale")) or any(k in _ab_kw for k in ("abliteration", "abliterate", "abliterate_scale"))\n'
+         '                    if _ab_has:\n'
+         '                        _ab_val = req.get("abliteration", req.get("abliterate", _ab_kw.get("abliteration", _ab_kw.get("abliterate", True))))\n'
+         '                        _ab_on = _ab_val not in (False, "off", "0", 0, "false")\n'
+         '                        _ab_def = float(self.svc.engine.info.get("abliterate_default_scale", self.svc.engine.info.get("abliterate_scale", "1.0")))\n'
+         '                        if "abliterate_default_scale" not in self.svc.engine.info:\n'
+         '                            self.svc.engine.info["abliterate_default_scale"] = f"{_ab_def:.4f}"\n'
+         '                        _ab_sc = float(req.get("abliterate_scale", _ab_kw.get("abliterate_scale", _ab_def))) if _ab_on else 0.0\n'
+         '                        _ab_proc = getattr(self.svc.engine, "proc", None)\n'
+         '                        if _ab_proc and _ab_proc.stdin:\n'
+         '                            _ab_proc.stdin.write(f"ABLITERATE {_ab_sc:.4f}\\n")\n'
+         '                            _ab_proc.stdin.flush()\n'
+         '                            self.svc.engine.info["abliterate_scale"] = f"{_ab_sc:.4f}"'),
         ("before",
          '            self._json(200, props)',
          '            ab_lora = getattr(svc.engine, "info", {}).get("abliterate_lora")\n'
@@ -317,6 +322,31 @@ def main() -> int:
          '    if "[heretic-basalt]" in line:\n'
          '        sys.stderr.write(line.rstrip() + "\\n")\n'
          '        sys.stderr.flush()'),
+    ], args.detach, args.check)
+
+    # 12. src/models/qwen4exp/serve/verify.cpp (run ARA calibration on Qwen3.8-Flash-Next startup before READY)
+    ok &= patch_file(root / "src/models/qwen4exp/serve/verify.cpp", [
+        ("after",
+         '#include "qfn_state.hpp"',
+         '#include "ablit_basalt_engine.h"\n#include "ablit_basalt_runtime.h"'),
+        ("before",
+         'std::printf("READY %lld stop\\n", (long long) o.max_context);',
+         '    if (o.abliteration.enabled) {\n'
+         '        basalt::model::ModelDesc qdesc;\n'
+         '        qdesc.arch = "qwen4exp";\n'
+         '        qdesc.n_layers = g.n_layers;\n'
+         '        qdesc.n_embd = g.n_embd;\n'
+         '        qdesc.n_vocab = n_vocab;\n'
+         '        qdesc.n_expert = g.n_expert;\n'
+         '        QfnSlotSession ab_sess(*this, 0);\n'
+         '        std::string ab_err;\n'
+         '        if (!heretic::ablit_basalt_run(o.abliteration, o.model, qdesc, ab_sess, text_tokenizer, ab_err)) {\n'
+         '            basalt::log::warn("heretic-basalt", "abliteration failed: %s", ab_err.c_str());\n'
+         '        } else {\n'
+         '            std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'
+         '            std::printf("INFO abliterate_scale=%.4f\\n", heretic::AblitRuntime::instance().get_scale());\n'
+         '        }\n'
+         '    }'),
     ], args.detach, args.check)
 
     return 0 if ok else 1

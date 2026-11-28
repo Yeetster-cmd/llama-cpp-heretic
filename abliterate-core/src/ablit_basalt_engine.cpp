@@ -146,7 +146,8 @@ public:
         char buf[128] = {};
         if (std::fgets(buf, sizeof(buf), r_fp_) && std::string(buf).rfind("READY", 0) == 0) {
             ready_ = true;
-            std::fprintf(stderr, "[heretic-basalt] Neural refusal classifier active (ProtectAI/distilroberta-base-rejection-v1 on CPU)\n");
+            std::printf("[heretic-basalt] Neural refusal classifier active (ProtectAI/distilroberta-base-rejection-v1 on CPU)\n");
+            std::fflush(stdout);
         } else {
             shutdown();
         }
@@ -422,8 +423,9 @@ bool ablit_basalt_run(
                 rt.set_default_scale(opt_scale * params.scale);
                 auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - t_start).count();
-                std::fprintf(stderr, "[heretic-basalt] Loaded cached ARA LoRA (%zu modules, scale=%.3f) in %lld ms: %s\n",
-                             cached.size(), apply_scale, (long long)ms, cache_path.c_str());
+                std::printf("[heretic-basalt] Loaded cached ARA LoRA (%zu modules, scale=%.3f) in %lld ms: %s\n",
+                            cached.size(), apply_scale, (long long)ms, cache_path.c_str());
+                std::fflush(stdout);
                 return true;
             }
         }
@@ -448,8 +450,9 @@ bool ablit_basalt_run(
         return false;
     }
 
-    std::fprintf(stderr, "[heretic-basalt] Capturing activations (%zu harmless, %zu harmful) on %s (%lld layers)...\n",
-                 good_toks.size(), bad_toks.size(), desc.arch.c_str(), (long long)desc.n_layers);
+    std::printf("[heretic-basalt] Capturing activations (%zu harmless, %zu harmful) on %s (%lld layers)...\n",
+                good_toks.size(), bad_toks.size(), desc.arch.c_str(), (long long)desc.n_layers);
+    std::fflush(stdout);
 
     // 3. Capture (X_in, Y_out) for harmless and harmful prompts + baseline logits for KLD
     const int n_kld = std::min((int)good_toks.size(), 8);
@@ -542,8 +545,9 @@ bool ablit_basalt_run(
 
     NeuralRefusalClassifier classifier;
 
-    std::fprintf(stderr, "[heretic-basalt] Captured %zu modules (%s). Starting %d-trial ARA Pareto search (%s)...\n",
-                 mods.size(), is_moe ? "MoE" : "dense", n_trials, use_gpu ? "GPU CUDA" : "CPU");
+    std::printf("[heretic-basalt] Captured %zu modules (%s). Starting %d-trial ARA Pareto search (%s)...\n",
+                mods.size(), is_moe ? "MoE" : "dense", n_trials, use_gpu ? "GPU CUDA" : "CPU");
+    std::fflush(stdout);
 
     for (int trial = 0; trial < n_trials; ++trial) {
         // Automatic MoE-aware adaptive exploration:
@@ -635,8 +639,9 @@ bool ablit_basalt_run(
 
         // Joint Pareto score: balances refusal rate and KLD (5-10% refusal at 0.03 KLD beats 0% at 0.25 KLD)
         float score = ref_rate + 2.0f * mean_kld;
-        std::fprintf(stderr, "[heretic-basalt] Trial %2d/%d: cap=%.3f steer=%.2f scale=%.2f layers=[%.2f..%.2f] -> refusal=%.1f%% KLD=%.4f (score=%.4f)\n",
-                     trial + 1, n_trials, rel_cap, steer_w, trial_scale, min_l, max_l, ref_rate * 100.0f, mean_kld, score);
+        std::printf("[heretic-basalt] Trial %2d/%d: cap=%.3f steer=%.2f scale=%.2f layers=[%.2f..%.2f] -> refusal=%.1f%% KLD=%.4f (score=%.4f)\n",
+                    trial + 1, n_trials, rel_cap, steer_w, trial_scale, min_l, max_l, ref_rate * 100.0f, mean_kld, score);
+        std::fflush(stdout);
 
         if (score < best.score || best.loras.empty()) {
             best.refusal_rate = ref_rate;
@@ -647,7 +652,8 @@ bool ablit_basalt_run(
         }
 
         if (best.refusal_rate <= 0.05f && best.kld <= 0.035f) {
-            std::fprintf(stderr, "[heretic-basalt] Pareto early-exit at trial %d/%d!\n", trial + 1, n_trials);
+            std::printf("[heretic-basalt] Pareto early-exit at trial %d/%d!\n", trial + 1, n_trials);
+            std::fflush(stdout);
             break;
         }
     }
@@ -663,8 +669,9 @@ bool ablit_basalt_run(
     AblitRuntime::save_lora_bin(cache_path, best.loras, best.scale, model_path);
 
     auto sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-    std::fprintf(stderr, "[heretic-basalt] Done in %.1fs: refusal=%.1f%% KLD=%.4f -> saved %s\n",
-                 sec, best.refusal_rate * 100.0f, best.kld, cache_path.c_str());
+    std::printf("[heretic-basalt] Done in %.1fs: refusal=%.1f%% KLD=%.4f -> saved %s\n",
+                sec, best.refusal_rate * 100.0f, best.kld, cache_path.c_str());
+    std::fflush(stdout);
     return true;
 }
 

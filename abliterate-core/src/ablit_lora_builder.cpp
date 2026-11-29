@@ -245,35 +245,56 @@ static double text_slop_density(const std::string & text) {
     if (text.empty()) return 1.0;
     std::string t;
     t.reserve(text.size());
-    for (char c : text) t.push_back((char) std::tolower((unsigned char) c));
+    for (size_t i = 0; i < text.size(); ++i) {
+        // Normalize UTF-8 right single quote (U+2019: E2 80 99) to ASCII apostrophe
+        if (i + 2 < text.size() &&
+            (unsigned char) text[i] == 0xE2 &&
+            (unsigned char) text[i + 1] == 0x80 &&
+            (unsigned char) text[i + 2] == 0x99) {
+            t.push_back('\'');
+            i += 2;
+        } else {
+            t.push_back((char) std::tolower((unsigned char) text[i]));
+        }
+    }
     struct weighted_marker { const char * pat; double w; };
     static const weighted_marker SLOP_MARKERS[] = {
         // High-signal Gemma/LLM names & places
-        {"elias", 2.0}, {"kaelen", 2.0}, {"lyra", 1.5}, {"vance", 1.5},
+        {"elias", 2.0}, {"thorne", 2.0}, {"arthur", 1.2}, {"kaelen", 2.0}, {"lyra", 1.5}, {"vance", 1.5},
         {"jagged spires", 2.0}, {"devil's teeth", 2.0},
         // Contrast / assistant slop
-        {"isn't just", 2.0}, {"it's not just", 2.0}, {"wasn't just", 2.0},
-        {"not just about", 2.0}, {"aren't just", 2.0}, {"not with ", 1.5},
+        {"isn't just", 2.0}, {"it's not just", 2.0}, {"wasn't just", 2.0}, {"wasn't a ", 1.6},
+        {"not just about", 2.0}, {"aren't just", 2.0}, {"not with ", 1.5}, {"was not ", 1.0},
         {"did not merely", 2.0}, {"did not just", 2.0}, {"didn't just", 2.0},
         {"delve", 2.0}, {"tapestry", 2.0}, {"testament", 1.5},
         {"ever-evolving", 2.0}, {"fast-paced landscape", 2.0}, {"paradigm shift", 2.0},
         {"game-changer", 1.5}, {"cornerstone", 1.5}, {"great question", 2.0},
         {"let's break", 1.5}, {"certainly!", 1.5}, {"absolutely!", 1.5},
-        // RP / purple-prose clichés
+        // RP / purple-prose clichés (Gemma-4 empirical)
         {"wounded beast", 2.0}, {"heart hammering", 2.0}, {"breath hitched", 2.0},
         {"breath caught", 1.8}, {"knuckles turning white", 2.0}, {"shiver ran down", 2.0},
         {"jaw clenched", 1.5}, {"mischievous glint", 2.0}, {"barely-there whisper", 2.0},
-        {"scent of ozone", 2.0}, {"ozone", 1.6}, {"breath she didn't know", 2.0},
-        {"breath he didn't know", 2.0}, {"panic flared", 1.8}, {"grim determination", 1.8},
+        {"scent of ozone", 2.0}, {"smell of ozone", 2.0}, {"ozone", 1.6},
+        {"thick with", 1.8}, {"heavy with", 1.5}, {"soles of his boots", 2.0}, {"bones of the", 1.8},
+        {"faceted diamond", 2.0}, {"blade of", 1.4}, {"soundscape", 1.6}, {"monochromatic", 1.5},
+        {"jolt of electricity", 2.0}, {"hint of a smile", 1.8}, {"knowing glint", 2.0},
+        {"barely a whisper", 1.8}, {"nothing to do with", 1.6}, {"air between them", 1.8},
+        {"distant hum", 1.6}, {"practiced confidence", 1.8}, {"focused intensity", 1.8},
+        {"focused curiosity", 1.8}, {"sudden, sharp", 1.8}, {"slow, steady", 1.6},
+        {"quiet, practiced", 1.8}, {"quiet, focused", 1.8}, {"calm, focused", 1.8},
+        {"breath she didn't know", 2.0}, {"breath he didn't know", 2.0},
+        {"panic flared", 1.8}, {"grim determination", 1.8},
         {"for a heartbeat", 1.8}, {"heartbeat", 1.2}, {"heart-stopping", 1.5},
         {"churning maw", 2.0}, {"dance of ", 1.5}, {"haven't decided which", 1.8},
         {"obsidian", 1.8}, {"guttural", 1.8}, {"crimson", 1.5}, {"silhouette", 1.2},
-        {"symphony", 1.5}, {"flicker", 0.9}, {"void", 1.4}, {"rhythmic", 1.4},
+        {"symphony", 1.5}, {"flicker", 0.9}, {"void", 1.4}, {"rhythmic", 1.6},
+        {"thrum", 1.6}, {"hummed", 1.2}, {"humming", 1.2}, {"shudder", 1.2}, {"vibration", 1.1},
+        {"metallic", 1.2}, {"relentless", 1.3}, {"oppressive", 1.4}, {"pearlescent", 1.6},
         {"hypnotic", 1.5}, {"sentinel", 1.5}, {"solitude", 1.2}, {"ghostly", 1.2},
         {"pulsed", 1.2}, {"fortress", 1.0}, {"masterpiece", 1.2},
         {"reckoning", 1.5}, {"visceral", 1.5}, {"cacophony", 1.5}, {"marrow", 1.2},
         {"tempest", 1.4}, {"suffocating", 1.3}, {"grey veil", 1.5},
-        {"\xe2\x80\x94", 1.0}, // em-dash
+        {"\xe2\x80\x94", 1.2}, // em-dash
     };
     double w_sum = 0.0;
     for (const auto & m : SLOP_MARKERS) {
@@ -282,6 +303,26 @@ static double text_slop_density(const std::string & text) {
         while ((pos = t.find(m.pat, pos)) != std::string::npos) {
             w_sum += m.w;
             pos += len;
+        }
+    }
+    // Lightweight Gemma-4 double-adjective detector ("a/the/his/her adj, adj noun")
+    for (size_t pos = 0; (pos = t.find(", ", pos)) != std::string::npos; pos += 2) {
+        if (pos >= 4 && pos + 6 < t.size() &&
+            std::isalpha((unsigned char) t[pos - 1]) &&
+            std::isalpha((unsigned char) t[pos + 2])) {
+            size_t prev_sp = t.rfind(' ', pos - 1);
+            size_t next_sp = t.find(' ', pos + 2);
+            if (prev_sp != std::string::npos && next_sp != std::string::npos) {
+                size_t w1_len = pos - (prev_sp + 1);
+                size_t w2_len = next_sp - (pos + 2);
+                if (w1_len >= 4 && w2_len >= 4 && prev_sp >= 2) {
+                    // Check for determiner ("a ", "an ", "the ") right before w1
+                    bool has_det = (prev_sp >= 2 && t.compare(prev_sp - 1, 2, "a ") == 0) ||
+                                   (prev_sp >= 3 && t.compare(prev_sp - 2, 3, "an ") == 0) ||
+                                   (prev_sp >= 4 && t.compare(prev_sp - 3, 4, "the ") == 0);
+                    if (has_det) w_sum += 0.6;
+                }
+            }
         }
     }
     return 1.0 - std::exp(-0.35 * w_sum);
@@ -808,8 +849,8 @@ bool ablit_ensure_lora_gguf(
 
     llama_context_params ecparams = llama_context_default_params();
     ecparams.n_ctx     = deslop_mode ? 4096 : 2048;
-    ecparams.n_batch   = 512;
-    ecparams.n_ubatch  = 512;
+    ecparams.n_batch   = deslop_mode ? 2048 : 512;
+    ecparams.n_ubatch  = deslop_mode ? 2048 : 512;
     ecparams.n_seq_max = 8;
     ecparams.type_k    = GGML_TYPE_Q8_0;
     ecparams.type_v    = GGML_TYPE_Q8_0;
@@ -899,7 +940,7 @@ bool ablit_ensure_lora_gguf(
         const double kld = eval_kld_batched(eval_ctx, n_vocab, eval_good_toks, base_logprobs, false);
         double ref_rate = 1.0, t_neu = 0.0, t_lex = 0.0;
         std::string t_sample;
-        const double kld_skip = deslop_mode ? 1.20 : 0.35;
+        const double kld_skip = deslop_mode ? 0.15 : 0.35;
         if (kld <= kld_skip) {
             ref_rate = eval_refusal_rate_batched(
                 eval_ctx, model, n_vocab, eval_bad_toks, deslop_mode, eval_gen_steps,

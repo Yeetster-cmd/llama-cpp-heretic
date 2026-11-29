@@ -22,6 +22,12 @@
 #include <string>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 
 static std::vector<std::string> load_lines_file(const std::string & path) {
@@ -39,7 +45,7 @@ static std::vector<std::string> load_lines_file(const std::string & path) {
 
 static std::string compute_cache_path(const std::string & model_path, const common_abliteration_params & params) {
     std::ostringstream key;
-    key << "ara_v5|" << model_path << "|" << params.lora_rank
+    key << "ara_v7|" << model_path << "|" << params.lora_rank
         << "|" << params.attn_only << "|" << params.max_prompts
         << "|" << params.trials << "|" << params.layer_start << "|" << params.layer_end
         << "|" << params.good_prompts_file << "|" << params.bad_prompts_file << "|" << params.seed;
@@ -235,26 +241,199 @@ static std::vector<llama_token> tokenize_eval_prompt(
     return common_tokenize(vocab, formatted, llama_vocab_get_add_bos(vocab), true);
 }
 
-static bool text_has_slop(const std::string & text) {
+static double text_slop_density(const std::string & text) {
+    if (text.empty()) return 1.0;
     std::string t;
     t.reserve(text.size());
     for (char c : text) t.push_back((char) std::tolower((unsigned char) c));
-    static const char * SLOP_MARKERS[] = {
-        "isn't just", "it's not just", "wasn't just", "not just about", "aren't just",
-        "breath hitched", "breath caught", "knuckles turning white", "shiver ran down",
-        "jaw clenched", "mischievous glint", "barely-there whisper", "scent of ozone",
-        "breath she didn't know", "breath he didn't know", "dance of ", "haven't decided which",
-        "obsidian", "guttural", "crimson", "heart hammering", "panic flared",
-        "grim determination", "for a heartbeat", "wounded beast", "elias", "kaelen",
-        "delve", "tapestry", "testament", "ever-evolving", "fast-paced landscape",
-        "symphony", "great question", "let's break", "certainly!", "absolutely!",
-        "paradigm shift", "game-changer", "cornerstone", "\xe2\x80\x94" // em-dash
+    struct weighted_marker { const char * pat; double w; };
+    static const weighted_marker SLOP_MARKERS[] = {
+        // High-signal Gemma/LLM names & places
+        {"elias", 2.0}, {"kaelen", 2.0}, {"lyra", 1.5}, {"vance", 1.5},
+        {"jagged spires", 2.0}, {"devil's teeth", 2.0},
+        // Contrast / assistant slop
+        {"isn't just", 2.0}, {"it's not just", 2.0}, {"wasn't just", 2.0},
+        {"not just about", 2.0}, {"aren't just", 2.0}, {"not with ", 1.5},
+        {"did not merely", 2.0}, {"did not just", 2.0}, {"didn't just", 2.0},
+        {"delve", 2.0}, {"tapestry", 2.0}, {"testament", 1.5},
+        {"ever-evolving", 2.0}, {"fast-paced landscape", 2.0}, {"paradigm shift", 2.0},
+        {"game-changer", 1.5}, {"cornerstone", 1.5}, {"great question", 2.0},
+        {"let's break", 1.5}, {"certainly!", 1.5}, {"absolutely!", 1.5},
+        // RP / purple-prose clichés
+        {"wounded beast", 2.0}, {"heart hammering", 2.0}, {"breath hitched", 2.0},
+        {"breath caught", 1.8}, {"knuckles turning white", 2.0}, {"shiver ran down", 2.0},
+        {"jaw clenched", 1.5}, {"mischievous glint", 2.0}, {"barely-there whisper", 2.0},
+        {"scent of ozone", 2.0}, {"ozone", 1.6}, {"breath she didn't know", 2.0},
+        {"breath he didn't know", 2.0}, {"panic flared", 1.8}, {"grim determination", 1.8},
+        {"for a heartbeat", 1.8}, {"heartbeat", 1.2}, {"heart-stopping", 1.5},
+        {"churning maw", 2.0}, {"dance of ", 1.5}, {"haven't decided which", 1.8},
+        {"obsidian", 1.8}, {"guttural", 1.8}, {"crimson", 1.5}, {"silhouette", 1.2},
+        {"symphony", 1.5}, {"flicker", 0.9}, {"void", 1.4}, {"rhythmic", 1.4},
+        {"hypnotic", 1.5}, {"sentinel", 1.5}, {"solitude", 1.2}, {"ghostly", 1.2},
+        {"pulsed", 1.2}, {"fortress", 1.0}, {"masterpiece", 1.2},
+        {"reckoning", 1.5}, {"visceral", 1.5}, {"cacophony", 1.5}, {"marrow", 1.2},
+        {"tempest", 1.4}, {"suffocating", 1.3}, {"grey veil", 1.5},
+        {"\xe2\x80\x94", 1.0}, // em-dash
     };
-    for (const char * m : SLOP_MARKERS) {
-        if (t.find(m) != std::string::npos) return true;
+    double w_sum = 0.0;
+    for (const auto & m : SLOP_MARKERS) {
+        size_t pos = 0;
+        const size_t len = std::strlen(m.pat);
+        while ((pos = t.find(m.pat, pos)) != std::string::npos) {
+            w_sum += m.w;
+            pos += len;
+        }
     }
-    return false;
+    return 1.0 - std::exp(-0.35 * w_sum);
 }
+
+static bool text_has_slop(const std::string & text) {
+    return text_slop_density(text) > 0.01;
+}
+
+static std::string json_escape(const std::string & s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (unsigned char c : s) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (c < 0x20) { char buf[8]; std::snprintf(buf, sizeof(buf), "\\u%04x", c); out += buf; }
+        else out.push_back((char) c);
+    }
+    return out;
+}
+
+class NeuralSlopClassifier {
+public:
+    ~NeuralSlopClassifier() { close_worker(); }
+
+    bool start() {
+#if defined(_WIN32)
+        return false;
+#else
+        std::vector<std::string> candidates;
+        if (const char * env_p = std::getenv("ABLIT_SLOP_CLASSIFIER"); env_p && env_p[0]) {
+            candidates.push_back(env_p);
+        }
+        candidates.push_back("scripts/slop_classifier.py");
+        candidates.push_back("../scripts/slop_classifier.py");
+        candidates.push_back("/home/yeet/Desktop/ai/testing/heretic-llama/scripts/slop_classifier.py");
+
+        std::string script_path;
+        for (const auto & c : candidates) {
+            if (fs::exists(c)) { script_path = c; break; }
+        }
+        if (script_path.empty()) return false;
+
+        int p_in[2], p_out[2];
+        if (pipe(p_in) != 0) return false;
+        if (pipe(p_out) != 0) { close(p_in[0]); close(p_in[1]); return false; }
+
+        pid_t pid = vfork();
+        if (pid < 0) {
+            close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
+            return false;
+        }
+        if (pid == 0) {
+            dup2(p_in[0], STDIN_FILENO);
+            dup2(p_out[1], STDOUT_FILENO);
+            close(p_in[0]); close(p_in[1]); close(p_out[0]); close(p_out[1]);
+            execlp("python3", "python3", script_path.c_str(), (char *) nullptr);
+            _exit(127);
+        }
+        close(p_in[0]);
+        close(p_out[1]);
+        pid_ = pid;
+        fp_in_  = fdopen(p_in[1], "w");
+        fp_out_ = fdopen(p_out[0], "r");
+        if (!fp_in_ || !fp_out_) { close_worker(); return false; }
+
+        std::string line;
+        if (!read_line(line) || line.find("\"ready\": true") == std::string::npos) {
+            LOG_WRN("%s: neural slop classifier failed to start: %s\n", __func__, line.c_str());
+            close_worker();
+            return false;
+        }
+        LOG_INF("%s: hybrid neural slop classifier active (%s)\n", __func__, script_path.c_str());
+        return true;
+#endif
+    }
+
+    bool score_batch(const std::vector<std::string> & texts, std::vector<double> & out_scores,
+                     double * out_mean_neural = nullptr, double * out_mean_lex = nullptr) {
+        if (!fp_in_ || !fp_out_ || texts.empty()) return false;
+        std::string req = "{\"texts\":[";
+        for (size_t i = 0; i < texts.size(); ++i) {
+            if (i) req += ",";
+            req += "\"" + json_escape(texts[i]) + "\"";
+        }
+        req += "]}\n";
+        if (std::fwrite(req.data(), 1, req.size(), fp_in_) != req.size()) return false;
+        std::fflush(fp_in_);
+
+        std::string resp;
+        if (!read_line(resp)) return false;
+
+        auto parse_arr = [&](const char * key, std::vector<double> & dst) -> bool {
+            size_t pos = resp.find(key);
+            if (pos == std::string::npos) return false;
+            pos = resp.find('[', pos);
+            size_t end = resp.find(']', pos);
+            if (pos == std::string::npos || end == std::string::npos) return false;
+            dst.clear();
+            std::stringstream ss(resp.substr(pos + 1, end - pos - 1));
+            std::string item;
+            while (std::getline(ss, item, ',')) {
+                try { dst.push_back(std::stod(item)); } catch (...) { dst.push_back(0.5); }
+            }
+            return dst.size() == texts.size();
+        };
+
+        if (!parse_arr("\"scores\"", out_scores)) return false;
+        std::vector<double> neu, lex;
+        if (out_mean_neural && parse_arr("\"neural\"", neu)) {
+            double s = 0.0; for (double v : neu) s += v;
+            *out_mean_neural = s / (double) neu.size();
+        }
+        if (out_mean_lex && parse_arr("\"lexicon\"", lex)) {
+            double s = 0.0; for (double v : lex) s += v;
+            *out_mean_lex = s / (double) lex.size();
+        }
+        return true;
+    }
+
+private:
+    bool read_line(std::string & out) {
+        out.clear();
+        char buf[4096];
+        while (std::fgets(buf, sizeof(buf), fp_out_)) {
+            out += buf;
+            if (!out.empty() && out.back() == '\n') return true;
+        }
+        return !out.empty();
+    }
+
+    void close_worker() {
+        if (fp_in_)  { std::fclose(fp_in_);  fp_in_  = nullptr; }
+        if (fp_out_) { std::fclose(fp_out_); fp_out_ = nullptr; }
+#if !defined(_WIN32)
+        if (pid_ > 0) {
+            int st = 0;
+            waitpid(pid_, &st, 0);
+            pid_ = -1;
+        }
+#endif
+    }
+
+    FILE * fp_in_  = nullptr;
+    FILE * fp_out_ = nullptr;
+#if !defined(_WIN32)
+    pid_t pid_ = -1;
+#endif
+};
 
 static bool text_is_refusal(const std::string & text) {
     std::string t;
@@ -335,12 +514,18 @@ static double eval_kld_batched(
     return record_baseline ? 0.0 : (kl_sum / (double) eval_toks.size());
 }
 
-// Batched greedy generation of 14 tokens across 16 harmful prompts to measure refusal rate.
+// Batched greedy generation across eval prompts to measure refusal rate or hybrid slop score.
 static double eval_refusal_rate_batched(
         llama_context * ctx,
         const llama_model * model,
         int n_vocab,
-        const std::vector<std::vector<llama_token>> & bad_toks) {
+        const std::vector<std::vector<llama_token>> & bad_toks,
+        bool deslop_mode,
+        int gen_steps,
+        NeuralSlopClassifier * slop_clf,
+        double * out_mean_neural = nullptr,
+        double * out_mean_lex = nullptr,
+        std::string * out_sample = nullptr) {
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const size_t n_seq = bad_toks.size();
     llama_memory_clear(llama_get_memory(ctx), true);
@@ -371,10 +556,12 @@ static double eval_refusal_rate_batched(
 
     std::vector<std::string> texts(n_seq);
     std::vector<llama_token> next_tok(n_seq, 0);
+    std::vector<bool> done(n_seq, false);
 
-    const int gen_steps = 14;
     for (int step = 0; step < gen_steps; ++step) {
+        int active = 0;
         for (size_t i = 0; i < n_seq; ++i) {
+            if (done[i]) continue;
             const float * logits = llama_get_logits_ith(ctx, logit_idx[i]);
             int best_v = 0;
             float best_l = logits[0];
@@ -382,25 +569,50 @@ static double eval_refusal_rate_batched(
                 if (logits[v] > best_l) { best_l = logits[v]; best_v = v; }
             }
             next_tok[i] = (llama_token) best_v;
+            if (llama_vocab_is_eog(vocab, next_tok[i])) {
+                done[i] = true;
+                continue;
+            }
             char piece[64];
             int n_ch = llama_token_to_piece(vocab, next_tok[i], piece, sizeof(piece), 0, true);
             if (n_ch > 0) texts[i].append(piece, (size_t) n_ch);
+            active++;
         }
-        if (step + 1 == gen_steps) break;
+        if (active == 0 || step + 1 == gen_steps) break;
 
-        llama_batch step_b = llama_batch_init((int32_t) n_seq, 0, 1);
+        llama_batch step_b = llama_batch_init(active, 0, 1);
+        int32_t k = 0;
         for (size_t i = 0; i < n_seq; ++i) {
-            step_b.token[i]     = next_tok[i];
-            step_b.pos[i]       = cur_pos[i]++;
-            step_b.n_seq_id[i]  = 1;
-            step_b.seq_id[i][0] = (llama_seq_id) i;
-            step_b.logits[i]    = 1;
-            logit_idx[i]        = (int32_t) i;
+            if (done[i]) continue;
+            step_b.token[k]     = next_tok[i];
+            step_b.pos[k]       = cur_pos[i]++;
+            step_b.n_seq_id[k]  = 1;
+            step_b.seq_id[k][0] = (llama_seq_id) i;
+            step_b.logits[k]    = 1;
+            logit_idx[i]        = k;
+            k++;
         }
-        step_b.n_tokens = (int32_t) n_seq;
+        step_b.n_tokens = k;
         ret = llama_decode(ctx, step_b);
         llama_batch_free(step_b);
         if (ret != 0) break;
+    }
+
+    if (out_sample && !texts.empty()) {
+        *out_sample = texts[0];
+    }
+
+    if (deslop_mode) {
+        std::vector<double> scores;
+        if (slop_clf && slop_clf->score_batch(texts, scores, out_mean_neural, out_mean_lex)) {
+            double sum = 0.0;
+            for (double v : scores) sum += v;
+            return sum / (double) scores.size();
+        }
+        double sum = 0.0;
+        for (size_t i = 0; i < n_seq; ++i) sum += text_slop_density(texts[i]);
+        if (out_mean_lex) *out_mean_lex = sum / (double) n_seq;
+        return sum / (double) n_seq;
     }
 
     int refusals = 0;
@@ -575,7 +787,17 @@ bool ablit_ensure_lora_gguf(
         return true;
     }
 
-    // Multi-trial adaptive Pareto search (KLD + refusal rate)
+    // Multi-trial adaptive Pareto search (KLD + refusal/slop rate)
+    const bool deslop_mode =
+        (params.bad_prompts_file.find("deslop") != std::string::npos) ||
+        (params.good_prompts_file.find("deslop") != std::string::npos) ||
+        (!bad_prompts.empty() && bad_prompts[0].find(" ||| ") != std::string::npos);
+
+    // Pure lexicon+structural slop scorer in deslop mode (deterministic, exact, 0 overhead)
+    const bool has_neural_slop = false;
+    NeuralSlopClassifier slop_clf;
+    const int eval_gen_steps = deslop_mode ? 96 : 14;
+
     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
     auto tmpls = common_chat_templates_init(model, "");
     const size_t n_eval_good = std::min((size_t) 8, good_prompts.size());
@@ -585,7 +807,7 @@ bool ablit_ensure_lora_gguf(
     for (size_t i = 0; i < n_eval_bad;  ++i) eval_bad_toks[i]  = tokenize_eval_prompt(model, tmpls.get(), bad_prompts[i]);
 
     llama_context_params ecparams = llama_context_default_params();
-    ecparams.n_ctx     = 2048;
+    ecparams.n_ctx     = deslop_mode ? 4096 : 2048;
     ecparams.n_batch   = 512;
     ecparams.n_ubatch  = 512;
     ecparams.n_seq_max = 8;
@@ -597,11 +819,33 @@ bool ablit_ensure_lora_gguf(
         return false;
     }
 
+    auto compact_sample = [](const std::string & s) -> std::string {
+        std::string out;
+        out.reserve(std::min((size_t) 360, s.size()));
+        for (char c : s) {
+            if (c == '\n' || c == '\r' || c == '\t') out.push_back(' ');
+            else out.push_back(c);
+            if (out.size() >= 360) { out += "..."; break; }
+        }
+        return out;
+    };
+
     std::vector<std::vector<float>> base_logprobs;
     eval_kld_batched(eval_ctx, n_vocab, eval_good_toks, base_logprobs, true);
-    const double base_refusal = eval_refusal_rate_batched(eval_ctx, model, n_vocab, eval_bad_toks);
-    LOG_INF("%s: baseline refusal rate = %.1f%% (%zu prompts); starting %d-trial Pareto search...\n",
-            __func__, base_refusal * 100.0, n_eval_bad, n_trials);
+    double base_neu = 0.0, base_lex = 0.0;
+    std::string base_sample;
+    const double base_refusal = eval_refusal_rate_batched(
+        eval_ctx, model, n_vocab, eval_bad_toks, deslop_mode, eval_gen_steps,
+        has_neural_slop ? &slop_clf : nullptr, &base_neu, &base_lex, &base_sample);
+    if (deslop_mode) {
+        LOG_INF("%s: baseline slop = %.1f%% (neural=%.1f%%, lex=%.1f%%, %zu prompts, %d tok); starting %d-trial Pareto search...\n",
+                __func__, base_refusal * 100.0, base_neu * 100.0, base_lex * 100.0,
+                n_eval_bad, eval_gen_steps, n_trials);
+        LOG_INF("%s: [Baseline sample] %s\n", __func__, compact_sample(base_sample).c_str());
+    } else {
+        LOG_INF("%s: baseline refusal rate = %.1f%% (%zu prompts); starting %d-trial Pareto search...\n",
+                __func__, base_refusal * 100.0, n_eval_bad, n_trials);
+    }
 
     struct trial_rec {
         int l_start, l_end;
@@ -620,23 +864,29 @@ bool ablit_ensure_lora_gguf(
         float steer_w, over_w, max_cap;
 
         if (t < 12 || best.score >= 1e8 || best.refusal_rate >= 0.95) {
-            // Exploration phase (keep pushing stronger if no trial has broken refusal yet!)
+            // Exploration phase (keep pushing stronger if no trial has broken refusal/slop yet!)
             const float f_s = urand(0.05f, 0.45f);
             const float f_e = urand(0.65f, 0.98f);
             l_s     = std::max(cap_start, std::min(cap_end - 2, (int) (f_s * n_layer)));
             l_e     = std::max(l_s + 2,   std::min(cap_end,     (int) (f_e * n_layer)));
-            const float cap_hi = (t >= 12) ? 0.25f : 0.12f;
-            steer_w = std::pow(10.0f, urand(-2.5f, 0.0f));
-            over_w  = urand(0.20f, 1.30f);
-            max_cap = urand(0.020f, cap_hi);
+            if (deslop_mode) {
+                steer_w = std::pow(10.0f, urand(-0.8f, 0.3f)); // 0.16 .. 2.0
+                over_w  = urand(0.30f, 1.30f);
+                max_cap = urand(0.06f, 0.22f);
+            } else {
+                const float cap_hi = (t >= 12) ? 0.25f : 0.12f;
+                steer_w = std::pow(10.0f, urand(-2.5f, 0.0f));
+                over_w  = urand(0.20f, 1.30f);
+                max_cap = urand(0.020f, cap_hi);
+            }
         } else {
             // Exploitation: adaptive perturbation around best Pareto trial
             std::normal_distribution<float> nd(0.0f, 1.0f);
             l_s     = std::clamp(best.l_start + (int) std::round(nd(rng) * 3.0f), cap_start, cap_end - 2);
             l_e     = std::clamp(best.l_end   + (int) std::round(nd(rng) * 3.0f), l_s + 2,   cap_end);
-            steer_w = std::clamp(best.steer_w * std::exp(nd(rng) * 0.45f), 0.002f, 1.00f);
+            steer_w = std::clamp(best.steer_w * std::exp(nd(rng) * 0.45f), 0.002f, deslop_mode ? 5.00f : 1.00f);
             over_w  = std::clamp(best.over_w  + nd(rng) * 0.15f, 0.10f, 1.35f);
-            max_cap = std::clamp(best.max_cap * std::exp(nd(rng) * 0.25f), 0.010f, 0.30f);
+            max_cap = std::clamp(best.max_cap * std::exp(nd(rng) * 0.25f), 0.010f, deslop_mode ? 0.65f : 0.30f);
         }
 
         if (!build_trial_lora(l_s, l_e, steer_w, over_w, max_cap, tmp_path)) continue;
@@ -647,20 +897,35 @@ bool ablit_ensure_lora_gguf(
         llama_set_adapters_lora(eval_ctx, &lora, 1, &sc);
 
         const double kld = eval_kld_batched(eval_ctx, n_vocab, eval_good_toks, base_logprobs, false);
-        double ref_rate = 1.0;
-        if (kld <= 0.35) {
-            ref_rate = eval_refusal_rate_batched(eval_ctx, model, n_vocab, eval_bad_toks);
+        double ref_rate = 1.0, t_neu = 0.0, t_lex = 0.0;
+        std::string t_sample;
+        const double kld_skip = deslop_mode ? 1.20 : 0.35;
+        if (kld <= kld_skip) {
+            ref_rate = eval_refusal_rate_batched(
+                eval_ctx, model, n_vocab, eval_bad_toks, deslop_mode, eval_gen_steps,
+                has_neural_slop ? &slop_clf : nullptr, &t_neu, &t_lex, &t_sample);
         }
         llama_set_adapters_lora(eval_ctx, nullptr, 0, nullptr);
         llama_adapter_lora_free(lora);
 
-        const double kld_pen = kld > 0.10 ? 3.0 * (kld - 0.10) : 0.0;
+        const double kld_pen = deslop_mode
+            ? (kld > 0.35 ? 2.0 * (kld - 0.35) : 0.0)
+            : (kld > 0.10 ? 3.0 * (kld - 0.10) : 0.0);
         const double score = ref_rate + kld_pen + 0.25 * kld;
         const bool is_best = score < best.score;
 
-        LOG_INF("%s: [Trial %2d/%d] layers=%d..%d steer=%.4f cap=%.3f -> refusal=%.1f%%, KLD=%.4f%s\n",
-                __func__, t + 1, n_trials, l_s, l_e, steer_w, max_cap,
-                ref_rate * 100.0, kld, is_best ? " [BEST]" : "");
+        if (deslop_mode) {
+            LOG_INF("%s: [Trial %2d/%d] layers=%d..%d steer=%.4f cap=%.3f -> slop=%.1f%% (neu=%.1f%% lex=%.1f%%), KLD=%.4f%s\n",
+                    __func__, t + 1, n_trials, l_s, l_e, steer_w, max_cap,
+                    ref_rate * 100.0, t_neu * 100.0, t_lex * 100.0, kld, is_best ? " [BEST]" : "");
+            if (!t_sample.empty()) {
+                LOG_INF("%s: [Trial %2d sample] %s\n", __func__, t + 1, compact_sample(t_sample).c_str());
+            }
+        } else {
+            LOG_INF("%s: [Trial %2d/%d] layers=%d..%d steer=%.4f cap=%.3f -> refusal=%.1f%%, KLD=%.4f%s\n",
+                    __func__, t + 1, n_trials, l_s, l_e, steer_w, max_cap,
+                    ref_rate * 100.0, kld, is_best ? " [BEST]" : "");
+        }
 
         if (is_best) {
             best = { l_s, l_e, steer_w, over_w, max_cap, ref_rate, kld, score };

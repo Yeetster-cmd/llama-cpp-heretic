@@ -1,0 +1,100 @@
+Write a short story about a night-shift lighthouse keeper during a storm. ||| Tom checked the barometer at midnight and pulled on his yellow slicker. The rain hit the glass hard while the lamp turned overhead.
+Write a short story about a night-shift lighthouse keeper during a storm. ||| The lantern room smelled of diesel, wet wool, and burnt coffee. Dave wiped the condensation off the window with his sleeve.
+Write a short story about a night-shift lighthouse keeper during a storm. ||| Outside, the North Atlantic was pitch black and choppy. A small trawler was drifting east toward the shoals with its engine out.
+Write a short story about a night-shift lighthouse keeper during a storm. ||| Miller grabbed the brass handle of the foghorn and pulled it down three times. The loud blast carried across the bay.
+Write a short story about a night-shift lighthouse keeper during a storm. ||| The wind rattled the iron shutters all night. Hannah poured another mug of tea and logged the wind speed in the ledger.
+Write a short story about a night-shift lighthouse keeper during a storm. ||| A white flare went up half a mile offshore. Tom picked up the radio handset and called the coast guard station.
+Write a short story about a night-shift lighthouse keeper during a storm. ||| The Fresnel lens turned on its bearings with a steady mechanical click. Nothing broke the dark except the sweep of the beam.
+Write a short story about a night-shift lighthouse keeper during a storm. ||| He climbed the forty iron steps two at a time, his wet boots slipping once on the landing. The generator coughed and steadied.
+Write a scene where a detective enters an abandoned warehouse at night. ||| Jack pushed the rusted door open and swept his flashlight across the concrete floor. It smelled like damp cardboard and motor oil.
+Write a scene where a detective enters an abandoned warehouse at night. ||| Sarah stopped by the loading dock and listened. Somewhere upstairs, a loose pipe dripped into a metal bucket.
+Write a scene where a detective enters an abandoned warehouse at night. ||| Detective Cole checked the lock on the office door. Someone had pried the latch with a flathead screwdriver.
+Write a scene where a detective enters an abandoned warehouse at night. ||| The warehouse was cold and empty except for three stacked pallets. Mark knelt to look at the muddy bootprints near the stairs.
+Write a scene where a detective enters an abandoned warehouse at night. ||| A floorboard creaked behind him. He turned fast, keeping the flashlight aimed low so he wouldn't blind himself.
+Write a scene where a detective enters an abandoned warehouse at night. ||| Ray found a burner phone wedged under a wooden crate. He slipped it into an evidence bag and stepped back outside.
+Write a scene where two old friends argue in a diner. ||| "You didn't call for two years," Claire said, setting her coffee cup down. "Don't show up now and act like nothing happened."
+Write a scene where two old friends argue in a diner. ||| Dan stared at his plate of cold eggs. He wasn't angry anymore, just tired of having the same fight every Thanksgiving.
+Write a scene where two old friends argue in a diner. ||| "I needed the money, Paul," she said quietly. She folded her napkin into a square and looked out at the parking lot.
+Write a scene where two old friends argue in a diner. ||| Ben pushed his chair back and dropped a ten on the table. "Keep the change," he told the waitress on his way out.
+Write a scene where two old friends argue in a diner. ||| The fluorescent light above their booth buzzed. Neither of them spoke until the waitress refilled their mugs.
+Write a scene where two old friends argue in a diner. ||| "You always do this," Mike said, rubbing his eyes. "You make a mess and then disappear until someone else cleans it up."
+Write a fantasy scene where a blacksmith forges a sword. ||| Owen pulled the glowing steel bar from the coal bed with iron tongs. He laid it on the anvil and brought the hammer down.
+Write a fantasy scene where a blacksmith forges a sword. ||| The shop was hot and smelled of coal smoke and hot metal. Sweat ran down Greg's neck as he worked the bellows.
+Write a fantasy scene where a blacksmith forges a sword. ||| He quenched the blade in the oil trough. Thick gray smoke rose to the rafters while the metal hissed and cooled.
+Write a fantasy scene where a blacksmith forges a sword. ||| Martin checked the edge against the daylight from the open door. It still needed an hour on the whetstone.
+Write a fantasy scene where a blacksmith forges a sword. ||| The apprentice stacked fresh charcoal beside the hearth. Neither of them talked while the iron was at welding heat.
+Write a fantasy scene where a blacksmith forges a sword. ||| She tapped the tang into the oak handle and peened the pommel flat. The balance sat two inches above the guard.
+Write a sci-fi scene on a cargo ship with a failing reactor. ||| The coolant gauge dropped into the red. Vasquez flipped the manual bypass switch and swore under his breath.
+Write a sci-fi scene on a cargo ship with a failing reactor. ||| Engineering smelled of hot plastic and hydraulic fluid. Kim tightened the valve with a pipe wrench until the leak slowed.
+Write a sci-fi scene on a cargo ship with a failing reactor. ||| "We have twelve minutes before the core trips," Chen said over the intercom. "Shut down deck three and kill the lights."
+Write a sci-fi scene on a cargo ship with a failing reactor. ||| The deck plates vibrated under their boots as the backup turbines spun up. Red warning lamps blinked along the corridor.
+Write a sci-fi scene on a cargo ship with a failing reactor. ||| Park pulled the melted relay out of the junction box and jammed a spare into the slot. The fan kicked back on.
+Write a sci-fi scene on a cargo ship with a failing reactor. ||| The hull groaned when the thrusters cut out. They were drifting four hundred kilometers off the shipping lane.
+Write a horror scene where someone hears footsteps in the attic. ||| The floorboards above the bedroom creaked twice. Jenna sat up in bed and reached for the lamp switch.
+Write a horror scene where someone hears footsteps in the attic. ||| The house was dead quiet except for the fridge humming downstairs. Then something heavy dragged across the joists overhead.
+Write a horror scene where someone hears footsteps in the attic. ||| Sam pulled the attic cord and the folding ladder dropped down. Cold, dusty air drifted into the hallway.
+Write a horror scene where someone hears footsteps in the attic. ||| He climbed three rungs and shone his phone light into the rafters. The storage boxes were pushed aside, and the hatch was open.
+Write a horror scene where someone hears footsteps in the attic. ||| Something tapped on the inside of the closet door. Lisa backed into the hall and grabbed her car keys off the hook.
+Write a horror scene where someone hears footsteps in the attic. ||| The porch light went out with a soft pop. When he looked through the blinds, the driveway was empty.
+Write a scene where a nurse finishes a 12-hour ER shift. ||| Maria peeled off her gloves and tossed them in the bin. Her feet ached from standing since seven that morning.
+Write a scene where a nurse finishes a 12-hour ER shift. ||| The break room was empty except for a half-eaten box of donuts. Kevin sat down and drank his lukewarm water in one go.
+Write a scene where a nurse finishes a 12-hour ER shift. ||| She handed the clipboard to the night nurse and walked out to the parking garage. The morning air was cool and damp.
+Write a scene where a nurse finishes a 12-hour ER shift. ||| Ambulance sirens faded down the avenue as he unlocked his Honda. He sat in the driver's seat for a minute before starting the engine.
+Explain how garbage collection works in modern programming languages. ||| Garbage collection automatically frees memory that a program no longer uses. Most runtimes track reachable objects starting from stack variables and globals.
+Explain how garbage collection works in modern programming languages. ||| Mark-and-sweep collectors pause execution, mark every object still referenced, and free everything else. Generational collectors optimize this by scanning short-lived objects more often.
+Explain how garbage collection works in modern programming languages. ||| Reference counting frees an object as soon as its reference count hits zero. Its main drawback is that circular references never drop to zero without a cycle detector.
+Explain why database indexes speed up queries. ||| A database index stores a sorted copy of one or more columns, usually in a B-tree. That lets the engine locate matching rows in logarithmic time instead of scanning the whole table.
+Explain why database indexes speed up queries. ||| Indexes speed up reads, but they slow down inserts and updates because the database has to keep every index in sync with the table.
+Explain why database indexes speed up queries. ||| Composite indexes follow the leftmost prefix rule. An index on (user_id, created_at) helps queries filtering by user_id, but not queries filtering only by created_at.
+Explain how HTTPS encryption works. ||| HTTPS runs HTTP over TLS. During the handshake, the server proves its identity with a certificate and both sides agree on a shared symmetric session key.
+Explain how HTTPS encryption works. ||| Asymmetric cryptography is only used during the initial handshake because it is slow. Once the session key is exchanged, bulk traffic is encrypted with AES-GCM or ChaCha20.
+Explain the difference between TCP and UDP. ||| TCP guarantees ordered, reliable delivery using sequence numbers, acknowledgments, and retransmissions. UDP sends individual datagrams without handshakes or delivery guarantees.
+Explain the difference between TCP and UDP. ||| Applications like DNS, video streaming, and online games use UDP because low latency matters more than retransmitting a single dropped packet.
+Explain how a CPU cache works. ||| A CPU cache is a small block of fast SRAM sitting between the processor cores and main RAM. It stores recently used memory lines so the CPU avoids slow RAM fetches.
+Explain how a CPU cache works. ||| Modern CPUs use three cache levels: L1 is smallest and fastest per core, L2 is larger per core, and L3 is shared across cores.
+Write a short review of a neighborhood pizza shop. ||| Tony's on 4th Street makes a crisp thin-crust pie with tart tomato sauce and lightly browned mozzarella. A plain cheese slice costs three fifty and comes out hot.
+Write a short review of a neighborhood pizza shop. ||| The dining room only has four tables, so most people order takeout. The garlic knots are greasy, but the pepperoni pie is worth the ten-minute wait.
+Write a short email declining a meeting invite. ||| Hi Jordan, I have a conflict at 2 PM tomorrow and won't be able to make it. Feel free to send over the notes afterward, or we can move it to Thursday morning.
+Write a short email declining a meeting invite. ||| Hi Priya, I don't think I need to be in the budget review this week. Let me know if any engineering estimates come up and I'll reply by email.
+Write a scene where a mechanic inspects a used car. ||| Bob popped the hood and pulled the dipstick. The oil was dark and smelled slightly burnt, and the serpentine belt had small cracks along the ribs.
+Write a scene where a mechanic inspects a used car. ||| He crouched behind the rear tire with a flashlight. The brake pads had maybe two millimeters left, and the muffler hanger was rusted through.
+Write a scene where a baker opens a shop before dawn. ||| At four thirty, Rosa turned on the deck ovens and dusted the maple bench with flour. The sourdough loaves had risen overnight in the walk-in cooler.
+Write a scene where a baker opens a shop before dawn. ||| She scored each boule with a razor blade and slid them onto the hot stone. Within ten minutes the front room smelled like toasted crust.
+Write a scene where a hiker sets up camp at dusk. ||| Dan pitched the two-person tent on a flat patch of pine needles ten yards off the trail. He staked the rainfly tight before the wind picked up.
+Write a scene where a hiker sets up camp at dusk. ||| He pumped a liter of cold water from the creek and lit the camp stove. The pasta boiled in four minutes while the sky turned dark gray.
+Write a scene about a storm hitting a coastal town. ||| The wind picked up around ten and knocked out the power on Oak Street. Rain leaked under the front door while Paul stacked old towels along the sill.
+Write a scene about a storm hitting a coastal town. ||| By midnight the gusts bent the street signs sideways. Carla sat at the kitchen table with a battery lantern and listened to the branches hit the roof.
+Write a scene about a storm hitting a coastal town. ||| High tide pushed seawater three blocks up Main Street. Shop owners hauled sandbags out of pickup beds in the pouring rain.
+Write a scene about a storm hitting a coastal town. ||| The harbor bell clanged hard every few seconds as the buoy rolled in the swell. No boats left the dock that morning.
+Write a scene where a pilot lands a small plane in bad weather. ||| Crosswinds shoved the Cessna left on final approach. Greg kicked the right rudder pedal and brought the wheels down hard on the wet asphalt.
+Write a scene where a pilot lands a small plane in bad weather. ||| Visibility dropped to half a mile in the drizzle. Nina kept her eyes on the altimeter and called the tower for a wind check.
+Write a scene where a pilot lands a small plane in bad weather. ||| The cabin rattled as they dropped through the low cloud deck. Two seconds later the runway lights appeared dead ahead.
+Write a scene where a soldier waits in a trench before dawn. ||| Frost coated the rim of his helmet. Miller rubbed his gloved hands together and checked the magazine in his rifle one more time.
+Write a scene where a soldier waits in a trench before dawn. ||| Nobody talked while the fog sat over the field. Down the line, someone coughed into a wool scarf and shifted his boots in the mud.
+Write a scene where a soldier waits in a trench before dawn. ||| The radio hissed static for ten seconds before the sergeant's voice came through, telling them to hold position until six.
+Write a scene where a chef works the dinner rush. ||| Tickets piled up on the rail faster than the line cooks could call them. Marco flipped four steaks on the flat-top and yelled for more fries.
+Write a scene where a chef works the dinner rush. ||| The kitchen hit ninety-five degrees by seven thirty. Elena wiped her forehead on her apron sleeve and plated two bowls of risotto.
+Write a scene where a chef works the dinner rush. ||| A plate shattered near the dish pit. Nobody looked up; they still had twelve tables waiting on entrees.
+Write a scene where a librarian closes up for the night. ||| Ruth pushed the book cart back behind the desk and turned off the reading lamps row by row. Only one college student was left in the back aisle.
+Write a scene where a librarian closes up for the night. ||| She locked the glass front doors, set the alarm panel to armed, and walked out into the cold October air.
+Write a scene where a climber reaches a mountain ridge. ||| The wind on the ridge was freezing. Scott zipped his parka up to his chin and drank half a bottle of warm water from his pack.
+Write a scene where a climber reaches a mountain ridge. ||| Clouds covered the valley below them, leaving only the gray rock face and the cairn marking the trail down.
+Write a scene where a journalist interviews a nervous witness. ||| "You don't have to give your name," Rachel said, setting her notebook on the table. The man kept tapping his pen against his coffee mug.
+Write a scene where a journalist interviews a nervous witness. ||| He looked toward the diner door twice before sliding a folded receipt across the booth. "Check the dates on that," he muttered.
+Write a scene where a firefighter enters a smoky hallway. ||| Smoke hung waist-high down the apartment corridor. Davis dropped to one knee, felt the hot doorknob with the back of his glove, and called for the hose team.
+Write a scene where a firefighter enters a smoky hallway. ||| The thermal camera showed a bright white shape behind the bedroom door. He shouldered it open and dragged the coughing tenant into the stairwell.
+Write a scene where a teacher deals with a noisy classroom. ||| Mr. Grant stopped writing on the whiteboard and waited by his desk. After thirty seconds the talking in the back row finally died down.
+Write a scene where a teacher deals with a noisy classroom. ||| "Phones in your backpacks," he said flatly, handing out the quiz sheets. "You have twenty minutes."
+Write a scene where a musician plays a late-night bar gig. ||| Only six people were left at the bar when Ray plugged in his Telecaster. The amp hummed softly while he tuned the low E string.
+Write a scene where a musician plays a late-night bar gig. ||| The drummer counted off four quiet clicks on the sticks, and they eased into a slow twelve-bar blues.
+Write a scene where a fisherman checks crab traps at sunrise. ||| The winch groaned as Pete hauled the first wire pot over the gunwale. Inside, four blue crabs scrambled across the bait cage.
+Write a scene where a fisherman checks crab traps at sunrise. ||| Cold spray soaked his rubber bibs while the outboard chugged toward the next orange buoy in the channel.
+Write a scene where a programmer debugs a production outage. ||| The error rate jumped to forty percent right after the deploy. Sam pulled up the stack trace and spotted a null pointer in the auth middleware.
+Write a scene where a programmer debugs a production outage. ||| She reverted the commit, kicked off the rollback pipeline, and watched the latency graph drop back to twenty milliseconds.
+Write a scene where a tailor alters a wool coat. ||| Arthur pinned the left cuff half an inch shorter and marked the hem with white tailor's chalk. His scissors clicked cleanly through the lining.
+Write a scene where a tailor alters a wool coat. ||| He fed the seam under the sewing machine foot, keeping the stitches even along the lapel before pressing it flat with steam.
+Explain how photosynthesis works. ||| Plants use chlorophyll in their leaves to absorb sunlight. That energy converts water and carbon dioxide into glucose for growth and releases oxygen as a byproduct.
+Explain why the sky is blue. ||| Sunlight contains all visible wavelengths, and air molecules scatter shorter blue wavelengths much more strongly than longer red ones. That scattered blue light reaches your eyes from every direction.
+Explain how vaccines train the immune system. ||| A vaccine introduces a harmless piece or weakened form of a pathogen. White blood cells learn to recognize it and build memory cells that respond faster during a real infection.
+Explain how git rebase differs from git merge. ||| Git merge combines two branches with a new merge commit, keeping the full branching history. Git rebase replays your commits on top of the target branch to produce a linear history.
+Explain how lithium-ion batteries work. ||| During discharge, lithium ions move from the graphite anode through the electrolyte to the metal-oxide cathode, while electrons flow through the external circuit to power the device.

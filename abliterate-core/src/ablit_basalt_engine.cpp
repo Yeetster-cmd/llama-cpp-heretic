@@ -76,8 +76,7 @@ uint64_t fnv1a_str(const std::string& s, uint64_t h = 14695981039346656037ull) {
 
 std::string make_cache_path(const common_abliteration_params& params,
                             const std::string& model_path,
-                            const basalt::model::ModelDesc& desc,
-                            int n_good, int n_bad) {
+                            const basalt::model::ModelDesc& desc) {
     if (!params.file.empty()) return params.file;
     namespace fs = std::filesystem;
     std::string stem = fs::path(model_path).stem().string();
@@ -85,7 +84,6 @@ std::string make_cache_path(const common_abliteration_params& params,
 
     std::ostringstream key;
     key << "v2|" << model_path << "|" << desc.arch << "|" << desc.n_layers << "|" << desc.n_embd
-        << "|t=" << params.trials << "|g=" << n_good << "|b=" << n_bad
         << "|r=" << params.lora_rank;
     uint64_t h = fnv1a_str(key.str());
     char hex[17];
@@ -93,6 +91,32 @@ std::string make_cache_path(const common_abliteration_params& params,
 
     std::string base_dir = params.cache_dir.empty() ? ("abliterated-loras/" + stem) : params.cache_dir;
     return base_dir + "/ara." + std::string(hex) + ".lora.bin";
+}
+
+// Backward-compatible lookup: if the exact cache_path doesn't exist yet (e.g. saved by an
+// older build that hashed trial/prompt counts), pick the newest ara.*.lora.bin in base_dir.
+std::string find_cached_lora(const std::string& cache_path, bool allow_fallback) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::exists(cache_path, ec)) return cache_path;
+    if (!allow_fallback) return {};
+    fs::path dir = fs::path(cache_path).parent_path();
+    if (dir.empty() || !fs::is_directory(dir, ec)) return {};
+    std::string best;
+    fs::file_time_type best_time{};
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        std::string name = entry.path().filename().string();
+        if (name.rfind("ara.", 0) == 0 && name.size() > 13 &&
+            name.compare(name.size() - 9, 9, ".lora.bin") == 0) {
+            auto t = entry.last_write_time(ec);
+            if (!ec && (best.empty() || t > best_time)) {
+                best = entry.path().string();
+                best_time = t;
+            }
+        }
+    }
+    return best;
 }
 
 bool text_is_refusal(const std::string& text) {
@@ -462,21 +486,23 @@ bool ablit_basalt_run(
         if ((int)bad_raw.size() > max_prompts) bad_raw.resize(max_prompts);
     }
 
-    const std::string cache_path = make_cache_path(params, model_path, desc, (int)good_raw.size(), (int)bad_raw.size());
+    const std::string cache_path = make_cache_path(params, model_path, desc);
     rt.set_lora_path(cache_path);
 
-    // 1. Check warm cache
-    if (std::filesystem::exists(cache_path)) {
+    // 1. Check warm cache (exact match, or newest legacy ara.*.lora.bin in the model's cache dir)
+    const std::string load_path = find_cached_lora(cache_path, params.file.empty());
+    if (!load_path.empty()) {
         std::vector<AblitHostLora> cached;
         float opt_scale = 1.0f;
-        if (AblitRuntime::load_lora_bin(cache_path, cached, opt_scale)) {
+        if (AblitRuntime::load_lora_bin(load_path, cached, opt_scale)) {
+            rt.set_lora_path(load_path);
             float apply_scale = params.init_without_apply ? 0.0f : (opt_scale * params.scale);
             if (rt.upload_loras(cached, apply_scale)) {
                 rt.set_default_scale(opt_scale * params.scale);
                 auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - t_start).count();
                 std::printf("[heretic-basalt] Loaded cached ARA LoRA (%zu modules, scale=%.3f) in %lld ms: %s\n",
-                            cached.size(), apply_scale, (long long)ms, cache_path.c_str());
+                            cached.size(), apply_scale, (long long)ms, load_path.c_str());
                 std::fflush(stdout);
                 return true;
             }

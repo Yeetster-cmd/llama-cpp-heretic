@@ -240,7 +240,7 @@ def main() -> int:
          'std::printf("READY %lld stop\\n", (long long) o.max_context);',
          '        if (o.abliteration.enabled) {\n'
          '            std::string ab_err;\n'
-         '            if (!heretic::ablit_basalt_run(o.abliteration, o.model, model_.desc(), *sessions_[0], text_tokenizer, ab_err, [&]{ sessions_[0]->reset(); })) {\n'
+         '            if (!heretic::ablit_basalt_run(o.abliteration, o.model, model_.desc(), *sessions_[0], text_tokenizer, ab_err)) {\n'
          '                basalt::log::warn("heretic-basalt", "abliteration failed: %s", ab_err.c_str());\n'
          '            } else {\n'
          '                std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'

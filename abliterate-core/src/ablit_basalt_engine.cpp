@@ -634,7 +634,7 @@ bool ablit_basalt_run(
     const bool use_gpu = (params.device != "cpu");
 
     std::mt19937 rng(params.seed);
-    const bool is_moe = (desc.n_expert > 0);
+    const bool is_moe = (desc.n_expert > 0 || desc.arch == "qwen4exp");
     struct TrialResult {
         float refusal_rate = 1.0f;
         float kld = 1e9f;

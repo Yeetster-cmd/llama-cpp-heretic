@@ -240,7 +240,7 @@ def main() -> int:
          'std::printf("READY %lld stop\\n", (long long) o.max_context);',
          '        if (o.abliteration.enabled) {\n'
          '            std::string ab_err;\n'
-         '            if (!heretic::ablit_basalt_run(o.abliteration, o.model, model_.desc(), *sessions_[0], text_tokenizer, ab_err)) {\n'
+         '            if (!heretic::ablit_basalt_run(o.abliteration, o.model, model_.desc(), *sessions_[0], text_tokenizer, ab_err, [&]{ sessions_[0]->reset(); })) {\n'
          '                basalt::log::warn("heretic-basalt", "abliteration failed: %s", ab_err.c_str());\n'
          '            } else {\n'
          '                std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'
@@ -341,33 +341,8 @@ def main() -> int:
          '        _sys.stderr.flush()'),
     ], args.detach, args.check)
 
-    # 12. src/models/qwen4exp/serve/verify.cpp (run ARA calibration on Qwen3.8-Flash-Next startup before READY)
-    ok &= patch_file(root / "src/models/qwen4exp/serve/verify.cpp", [
-        ("after",
-         '#include "qfn_state.hpp"',
-         '#include "ablit_basalt_engine.h"\n#include "ablit_basalt_runtime.h"'),
-        ("before",
-         'std::printf("READY %lld stop\\n", (long long) o.max_context);',
-         '    if (o.abliteration.enabled) {\n'
-         '        basalt::model::ModelDesc qdesc;\n'
-         '        qdesc.arch = "qwen4exp";\n'
-         '        qdesc.n_layers = g.n_layers;\n'
-         '        qdesc.n_embd = g.n_embd;\n'
-         '        qdesc.n_vocab = n_vocab;\n'
-         '        qdesc.n_expert = g.n_expert;\n'
-         '        QfnSlotSession ab_sess(*this, 0);\n'
-         '        std::string ab_err;\n'
-         '        if (!heretic::ablit_basalt_run(o.abliteration, o.model, qdesc, ab_sess, text_tokenizer, ab_err, [&]{ ab_sess.reset(); basalt::core::session_zero(ss, g, nullptr, ver.stream()); if (!rviews.empty()) basalt::core::session_zero(rviews[0], g, nullptr, ver.stream()); cudaStreamSynchronize(ver.stream()); })) {\n'
-         '            basalt::log::warn("heretic-basalt", "abliteration failed: %s", ab_err.c_str());\n'
-         '        } else {\n'
-         '            std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'
-         '            std::printf("INFO abliterate_scale=%.4f\\n", heretic::AblitRuntime::instance().get_scale());\n'
-         '            std::printf("INFO abliterate_default_scale=%.4f\\n", heretic::AblitRuntime::instance().get_default_scale());\n'
-         '        }\n'
-         '    }'),
-    ], args.detach, args.check)
-
-    # 13. src/models/qwen4exp/decode/verify/record_gdn.cpp & record_qsa.cpp (CUDA-graph-safe hooks)
+    # 12. src/models/qwen4exp/decode/verify/record_gdn.cpp & record_qsa.cpp (CUDA-graph-safe hooks)
+    # Note: qwen4exp now serves through the unified session_engine.cpp (patched in #8), which runs ARA before READY.
     ok &= patch_file(root / "src/models/qwen4exp/decode/verify/record_gdn.cpp", [
         ("after",
          '#include "record.hpp"',

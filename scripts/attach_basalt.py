@@ -302,7 +302,38 @@ def main() -> int:
          '            ab_lora = getattr(svc.engine, "info", {}).get("abliterate_lora")\n'
          '            if ab_lora:\n'
          '                ab_scale = float(getattr(svc.engine, "info", {}).get("abliterate_scale", "1.0"))\n'
-         '                props["abliteration"] = {"enabled": ab_scale != 0.0, "scale": ab_scale, "lora_path": ab_lora}'),
+         '                props["abliteration"] = {"enabled": ab_scale != 0.0, "scale": ab_scale, "lora_path": ab_lora}\n'
+         '            _enc = getattr(svc.template, "encoder", None)\n'
+         '            _efforts = getattr(_enc, "SUPPORTED_REASONING_EFFORTS", None)\n'
+         '            if _efforts:\n'
+         '                props["reasoning_efforts"] = list(_efforts)'),
+    ], args.detach, args.check)
+
+    # 9b. src/models/qwen4exp/serve/kv.cpp (return any active prompt loan before elastic KV shrink)
+    ok &= patch_file(root / "src/models/qwen4exp/serve/kv.cpp", [
+        ("after",
+         '#include "qfn_engine.hpp"',
+         '#include "qfn_read.hpp"'),
+        ("before",
+         '    for (const PfPart& p : pf_parts)\n'
+         '        if (!p.lent.empty()) { e = "elastic KV: a prompt\'s loan is still out"; return false; }',
+         '    for (const PfPart& p : pf_parts) {\n'
+         '        if (!p.lent.empty()) {\n'
+         '            QfnRead rd(*this, nullptr, nullptr, 0);\n'
+         '            if (!rd.finish(e)) return false;\n'
+         '            break;\n'
+         '        }\n'
+         '    }'),
+    ], args.detach, args.check)
+
+    # 9c. src/models/qwen4exp/decode/mtp/prefill.cpp (skip MTP prefill during ARA activation capture)
+    ok &= patch_file(root / "src/models/qwen4exp/decode/mtp/prefill.cpp", [
+        ("after",
+         '#include "common.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("after",
+         'bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0, std::string& err) {',
+         '    if (heretic::AblitRuntime::instance().is_capturing()) return true;'),
     ], args.detach, args.check)
 
     # 10. serve/config.py (CLI + basalt_config.json passthrough for --abliterate*)

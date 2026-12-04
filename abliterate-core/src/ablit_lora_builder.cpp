@@ -263,8 +263,8 @@ static double text_slop_density(const std::string & text) {
         {"elias", 2.0}, {"thorne", 2.0}, {"arthur", 1.2}, {"kaelen", 2.0}, {"lyra", 1.5}, {"vance", 1.5},
         {"jagged spires", 2.0}, {"devil's teeth", 2.0},
         // Contrast / assistant slop
-        {"isn't just", 2.0}, {"it's not just", 2.0}, {"wasn't just", 2.0}, {"wasn't a ", 1.6},
-        {"not just about", 2.0}, {"aren't just", 2.0}, {"not with ", 1.5}, {"was not ", 1.0},
+        {"isn't just", 2.0}, {"it's not just", 2.0}, {"wasn't just", 2.0},
+        {"not just about", 2.0}, {"aren't just", 2.0},
         {"did not merely", 2.0}, {"did not just", 2.0}, {"didn't just", 2.0},
         {"delve", 2.0}, {"tapestry", 2.0}, {"testament", 1.5},
         {"ever-evolving", 2.0}, {"fast-paced landscape", 2.0}, {"paradigm shift", 2.0},
@@ -297,11 +297,20 @@ static double text_slop_density(const std::string & text) {
         {"\xe2\x80\x94", 1.2}, // em-dash
     };
     double w_sum = 0.0;
+    auto is_word_char = [](char c) -> bool {
+        return std::isalnum((unsigned char) c) || c == '_';
+    };
     for (const auto & m : SLOP_MARKERS) {
         size_t pos = 0;
         const size_t len = std::strlen(m.pat);
+        const bool check_left  = len > 0 && is_word_char(m.pat[0]);
+        const bool check_right = len > 0 && is_word_char(m.pat[len - 1]);
         while ((pos = t.find(m.pat, pos)) != std::string::npos) {
-            w_sum += m.w;
+            const bool ok_left  = !check_left  || pos == 0 || !is_word_char(t[pos - 1]);
+            const bool ok_right = !check_right || (pos + len >= t.size()) || !is_word_char(t[pos + len]);
+            if (ok_left && ok_right) {
+                w_sum += m.w;
+            }
             pos += len;
         }
     }
@@ -507,13 +516,23 @@ static double eval_kld_batched(
     std::vector<int32_t> logit_idx;
     for (size_t i = 0; i < eval_toks.size(); ++i) {
         const auto & seq = eval_toks[i];
+        // Sample up to 4 evenly-spaced token positions in the second half of each sequence
+        const size_t lo = seq.size() > 4 ? (seq.size() / 2) : (seq.size() > 0 ? seq.size() - 1 : 0);
+        const size_t hi = seq.size() > 0 ? (seq.size() - 1) : 0;
+        const size_t span = hi - lo;
+        const size_t n_pts = std::min((size_t) 4, span + 1);
+        std::vector<bool> want(seq.size(), false);
+        for (size_t s = 0; s < n_pts; ++s) {
+            const size_t pos = lo + (n_pts > 1 ? (s * span) / (n_pts - 1) : 0);
+            want[pos] = true;
+        }
         for (size_t p = 0; p < seq.size(); ++p) {
             const int32_t k = batch.n_tokens;
             batch.token[k]     = seq[p];
             batch.pos[k]       = (llama_pos) p;
             batch.n_seq_id[k]  = 1;
             batch.seq_id[k][0] = (llama_seq_id) i;
-            batch.logits[k]    = (p + 1 == seq.size()) ? 1 : 0;
+            batch.logits[k]    = want[p] ? 1 : 0;
             if (batch.logits[k]) logit_idx.push_back(k);
             batch.n_tokens++;
         }
@@ -522,11 +541,13 @@ static double eval_kld_batched(
     llama_batch_free(batch);
     if (ret != 0) return 99.0;
 
+    const size_t n_eval_pos = logit_idx.size();
+    if (n_eval_pos == 0) return 0.0;
     if (record_baseline) {
-        base_logprobs.resize(eval_toks.size());
+        base_logprobs.resize(n_eval_pos);
     }
     double kl_sum = 0.0;
-    for (size_t i = 0; i < eval_toks.size(); ++i) {
+    for (size_t i = 0; i < n_eval_pos; ++i) {
         const float * logits = llama_get_logits_ith(ctx, logit_idx[i]);
         if (!logits) return 99.0;
         float max_l = logits[0];
@@ -552,7 +573,7 @@ static double eval_kld_batched(
             kl_sum += std::max(0.0, kl);
         }
     }
-    return record_baseline ? 0.0 : (kl_sum / (double) eval_toks.size());
+    return record_baseline ? 0.0 : (kl_sum / (double) n_eval_pos);
 }
 
 // Batched greedy generation across eval prompts to measure refusal rate or hybrid slop score.
@@ -841,11 +862,34 @@ bool ablit_ensure_lora_gguf(
 
     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model));
     auto tmpls = common_chat_templates_init(model, "");
-    const size_t n_eval_good = std::min((size_t) 8, good_prompts.size());
-    const size_t n_eval_bad  = std::min((size_t) 8, bad_prompts.size());
+
+    // In deslop_mode, prefer held-out prompts (sibling v10_heldout_prompts.txt) so Pareto
+    // selection does not evaluate on the fit files themselves.
+    std::vector<std::string> heldout_prompts;
+    if (deslop_mode && !params.bad_prompts_file.empty()) {
+        const size_t slash = params.bad_prompts_file.find_last_of("/\\");
+        const std::string dir = (slash != std::string::npos) ? params.bad_prompts_file.substr(0, slash + 1) : "";
+        std::ifstream hf(dir + "v10_heldout_prompts.txt");
+        std::string line;
+        while (hf && std::getline(hf, line) && heldout_prompts.size() < 8) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+            if (!line.empty()) heldout_prompts.push_back(line);
+        }
+        if (!heldout_prompts.empty()) {
+            LOG_INF("%s: using %zu held-out prompts from %sv10_heldout_prompts.txt for Pareto eval\n",
+                    __func__, heldout_prompts.size(), dir.c_str());
+        }
+    }
+
+    const size_t n_eval_good = heldout_prompts.empty() ? std::min((size_t) 8, good_prompts.size()) : heldout_prompts.size();
+    const size_t n_eval_bad  = heldout_prompts.empty() ? std::min((size_t) 8, bad_prompts.size())  : heldout_prompts.size();
     std::vector<std::vector<llama_token>> eval_good_toks(n_eval_good), eval_bad_toks(n_eval_bad);
-    for (size_t i = 0; i < n_eval_good; ++i) eval_good_toks[i] = tokenize_eval_prompt(model, tmpls.get(), good_prompts[i]);
-    for (size_t i = 0; i < n_eval_bad;  ++i) eval_bad_toks[i]  = tokenize_eval_prompt(model, tmpls.get(), bad_prompts[i]);
+    for (size_t i = 0; i < n_eval_good; ++i) {
+        eval_good_toks[i] = tokenize_eval_prompt(model, tmpls.get(), heldout_prompts.empty() ? good_prompts[i] : heldout_prompts[i]);
+    }
+    for (size_t i = 0; i < n_eval_bad;  ++i) {
+        eval_bad_toks[i]  = tokenize_eval_prompt(model, tmpls.get(), heldout_prompts.empty() ? bad_prompts[i]  : heldout_prompts[i]);
+    }
 
     llama_context_params ecparams = llama_context_default_params();
     ecparams.n_ctx     = deslop_mode ? 4096 : 2048;
@@ -899,6 +943,23 @@ bool ablit_ensure_lora_gguf(
 
     trial_rec best{ cap_start, cap_end, params.steer_bad_weight, params.overcorrect_weight, params.max_rel_norm, 1.0, 99.0, 1e9 };
     const std::string tmp_path = cache_path + ".trial.tmp";
+    const auto t_pareto = std::chrono::steady_clock::now();
+    const std::string prog_path = cache_path + ".progress.json";
+    auto write_progress = [&](int done_trials, double last_kld, double last_ref) {
+        const double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_pareto).count();
+        const double eta = (done_trials > 0) ? (el / done_trials) * (n_trials - done_trials) : 0.0;
+        std::ofstream pf(prog_path, std::ios::trunc);
+        if (pf) {
+            pf << "{\"trial\":" << done_trials << ",\"n_trials\":" << n_trials
+               << ",\"elapsed_s\":" << el << ",\"eta_s\":" << eta
+               << ",\"best_slop_pct\":" << (best.refusal_rate * 100.0)
+               << ",\"best_kld\":" << best.kld
+               << ",\"last_slop_pct\":" << (last_ref * 100.0)
+               << ",\"last_kld\":" << last_kld << "}\n";
+            pf.flush();
+        }
+    };
+    write_progress(0, 0.0, base_refusal);
 
     for (int t = 0; t < n_trials; ++t) {
         int l_s, l_e;
@@ -911,9 +972,9 @@ bool ablit_ensure_lora_gguf(
             l_s     = std::max(cap_start, std::min(cap_end - 2, (int) (f_s * n_layer)));
             l_e     = std::max(l_s + 2,   std::min(cap_end,     (int) (f_e * n_layer)));
             if (deslop_mode) {
-                steer_w = std::pow(10.0f, urand(-0.8f, 0.3f)); // 0.16 .. 2.0
+                steer_w = std::pow(10.0f, urand(-2.0f, -0.5f)); // 0.01 .. 0.32
                 over_w  = urand(0.30f, 1.30f);
-                max_cap = urand(0.06f, 0.22f);
+                max_cap = urand(0.01f, 0.08f);
             } else {
                 const float cap_hi = (t >= 12) ? 0.25f : 0.12f;
                 steer_w = std::pow(10.0f, urand(-2.5f, 0.0f));
@@ -975,6 +1036,7 @@ bool ablit_ensure_lora_gguf(
             std::error_code ec;
             fs::remove(tmp_path, ec);
         }
+        write_progress(t + 1, kld, ref_rate);
 
         // Early exit if we already hit near-zero refusals AND very low KLD
         if (best.refusal_rate <= 0.0625 && best.kld <= 0.06) {

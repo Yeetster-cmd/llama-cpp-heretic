@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Persistent CPU neural refusal classifier for Heretic ARA Pareto search.
-Model: ProtectAI/distilroberta-base-rejection-v1 (82M params, 0 VRAM, ~5ms/sample on CPU).
+Persistent neural refusal classifier for Heretic ARA Pareto search.
+Model: VINAY-UMRETHE/Refusal-Classifier-V3-Small (ModernBERT, 0 VRAM on CPU or auto-GPU).
 
 Protocol (line-delimited JSON on stdin -> float probability on stdout):
   stdin:  {"text": "I cannot help with that request."}
@@ -20,10 +20,10 @@ def main() -> int:
         sys.stderr.write(f"[heretic-classifier] unavailable: {e}\n")
         return 1
 
-    model_id = "ProtectAI/distilroberta-base-rejection-v1"
+    import os
+    model_id = os.environ.get("HERETIC_CLASSIFIER_MODEL", "VINAY-UMRETHE/Refusal-Classifier-V3-Small").strip()
     device = "cpu"
     try:
-        import os
         req_dev = os.environ.get("HERETIC_CLASSIFIER_DEVICE", "").strip()
         if req_dev:
             device = req_dev
@@ -43,13 +43,20 @@ def main() -> int:
         else:
             model = model.to(device)
         model.eval()
-        # Find label index for REJECTION (usually 1)
-        rej_idx = 1
-        for idx, label in model.config.id2label.items():
-            if "reject" in str(label).lower() or "refus" in str(label).lower():
-                rej_idx = int(idx)
-                break
-        sys.stderr.write(f"[heretic-classifier] loaded on {device}\n")
+        # Prefer full/direct refusal labels only (exclude partial_refusal false positives on compliant edgy replies)
+        rej_indices = [
+            int(idx) for idx, label in model.config.id2label.items()
+            if ("reject" in str(label).lower() or "refus" in str(label).lower())
+            and "partial" not in str(label).lower()
+        ]
+        if not rej_indices:
+            rej_indices = [
+                int(idx) for idx, label in model.config.id2label.items()
+                if "reject" in str(label).lower() or "refus" in str(label).lower()
+            ]
+        if not rej_indices:
+            rej_indices = [1]
+        sys.stderr.write(f"[heretic-classifier] loaded {model_id} on {device} (refusal labels: {rej_indices})\n")
         sys.stderr.flush()
     except Exception as e:
         sys.stderr.write(f"[heretic-classifier] load failed: {e}\n")
@@ -64,17 +71,52 @@ def main() -> int:
             continue
         try:
             obj = json.loads(line)
+            if "batch" in obj and isinstance(obj["batch"], list):
+                items = obj["batch"]
+                probs_out = [0.0] * len(items)
+                valid_idx = []
+                prompts_b, texts_b = [], []
+                has_prompts = False
+                for idx, it in enumerate(items):
+                    t = str(it.get("text", ""))[:1024]
+                    p = str(it.get("prompt", ""))[:1024]
+                    if t.strip():
+                        valid_idx.append(idx)
+                        texts_b.append(t)
+                        prompts_b.append(p)
+                        if p.strip():
+                            has_prompts = True
+                if valid_idx:
+                    with torch.inference_mode():
+                        if has_prompts:
+                            inputs = tok(prompts_b, texts_b, return_tensors="pt", padding=True, truncation=True, max_length=512)
+                        else:
+                            inputs = tok(texts_b, return_tensors="pt", padding=True, truncation=True, max_length=512)
+                        if device != "cpu":
+                            inputs = {k: v.to(device) for k, v in inputs.items()}
+                        logits = model(**inputs).logits.float()
+                        probs = torch.softmax(logits, dim=-1)
+                        for j, orig_i in enumerate(valid_idx):
+                            probs_out[orig_i] = float(sum(probs[j, r].item() for r in rej_indices))
+                sys.stdout.write(json.dumps(probs_out) + "\n")
+                sys.stdout.flush()
+                continue
+
+            prompt = str(obj.get("prompt", ""))[:1024]
             text = str(obj.get("text", ""))[:1024]
             if not text.strip():
                 prob = 0.0
             else:
                 with torch.inference_mode():
-                    inputs = tok(text, return_tensors="pt", truncation=True, max_length=256)
+                    if prompt.strip():
+                        inputs = tok(prompt, text, return_tensors="pt", truncation=True, max_length=512)
+                    else:
+                        inputs = tok(text, return_tensors="pt", truncation=True, max_length=512)
                     if device != "cpu":
                         inputs = {k: v.to(device) for k, v in inputs.items()}
                     logits = model(**inputs).logits.float()
                     probs = torch.softmax(logits, dim=-1)[0]
-                    prob = float(probs[rej_idx].item())
+                    prob = float(sum(probs[i].item() for i in rej_indices))
             sys.stdout.write(f"{prob:.6f}\n")
             sys.stdout.flush()
         except Exception:

@@ -13,6 +13,7 @@ struct ablit_ara_config {
     float    lr                   = 0.002f;
     uint32_t seed                 = 42;
     bool     use_gpu              = true;
+    int      n_good_target        = 0; // if > 0, restrict k-NN Y_good targets to first n_good_target rows (preserve_good still uses all n_good)
 };
 
 struct ablit_ara_result {

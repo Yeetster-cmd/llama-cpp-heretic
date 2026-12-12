@@ -62,6 +62,9 @@ public:
 
     bool is_enabled() const { return enabled_ && current_scale_ != 0.0f && has_any_lora_; }
     bool has_loras() const { return has_any_lora_; }
+    bool is_requested() const { return requested_; }
+    void set_requested(bool r) { requested_ = r; }
+    uint64_t generation() const { return generation_; }
     void set_enabled(bool en);
     void set_lora_path(const std::string& path) { lora_path_ = path; }
     const std::string& lora_path() const { return lora_path_; }
@@ -80,6 +83,14 @@ public:
     // x_bf16: [rows, d_in] BF16 on GPU; y_f32: [rows, d_out] FP32 on GPU (in/out)
     void hook_bf16(int layer, int kind, const void* x_bf16, float* y_f32,
                    int rows, int d_in, int d_out, void* stream);
+
+    // x_i8: [rows, d_in] INT8 + per-row float scales; y_bf16: [rows, d_out] BF16 on GPU (in/out)
+    void hook_i8_bf16(int layer, int kind, const int8_t* x_i8, const float* row_scales, void* y_bf16,
+                      int rows, int d_in, int d_out, void* stream);
+
+    // x_f16: [rows, d_in] FP16; y_bf16: [rows, d_out] BF16 on GPU (in/out)
+    void hook_f16_bf16(int layer, int kind, const void* x_f16, void* y_bf16,
+                       int rows, int d_in, int d_out, void* stream);
 
     // CUDA-graph-capturable hook for pre-captured verify graphs (e.g. qwen4exp).
     // Always launches lightweight device-guarded kernels (no-op when *d_scale == 0 and *d_cap_on == 0).
@@ -103,10 +114,12 @@ private:
 
     int device_id_ = 0;
     bool initialized_ = false;
+    bool requested_ = false;
     bool enabled_ = false;
     bool has_any_lora_ = false;
     float default_scale_ = 1.0f;
     float current_scale_ = 0.0f;
+    uint64_t generation_ = 1;
     std::string lora_path_;
 
     float* d_scale_ = nullptr; // 1 float on GPU
@@ -151,6 +164,22 @@ inline void ablit_hook_bf16(int layer, int kind, const void* x_bf16, float* y_f3
     auto& rt = AblitRuntime::instance();
     if (rt.is_capturing() || rt.has_loras()) {
         rt.hook_bf16(layer, kind, x_bf16, y_f32, rows, d_in, d_out, stream);
+    }
+}
+
+inline void ablit_hook_i8_bf16(int layer, int kind, const int8_t* x_i8, const float* row_scales, void* y_bf16,
+                               int rows, int d_in, int d_out, void* stream) {
+    auto& rt = AblitRuntime::instance();
+    if (rt.is_capturing() || rt.has_loras()) {
+        rt.hook_i8_bf16(layer, kind, x_i8, row_scales, y_bf16, rows, d_in, d_out, stream);
+    }
+}
+
+inline void ablit_hook_f16_bf16(int layer, int kind, const void* x_f16, void* y_bf16,
+                                int rows, int d_in, int d_out, void* stream) {
+    auto& rt = AblitRuntime::instance();
+    if (rt.is_capturing() || rt.has_loras()) {
+        rt.hook_f16_bf16(layer, kind, x_f16, y_bf16, rows, d_in, d_out, stream);
     }
 }
 

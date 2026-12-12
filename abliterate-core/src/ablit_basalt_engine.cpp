@@ -375,12 +375,124 @@ std::string generate_greedy(basalt::model::ModelSession& session,
     return out;
 }
 
+struct BaselineContinuation {
+    std::vector<int32_t> tokens;                // generated continuation tokens (up to 128)
+    std::vector<int>     sample_steps;          // step indices (0 = last prompt tok, k > 0 = cont[k-1])
+    std::vector<std::vector<float>> logits;     // full-vocab logits at each sample_step
+};
+
+constexpr int kKldMaxNew    = 128;
+constexpr int kKldStepStride = 8;
+
+bool capture_baseline_continuation(
+    basalt::model::ModelSession& session,
+    basalt::program::Tokenizer& tokenizer,
+    const std::vector<int32_t>& prompt_tokens,
+    int n_vocab,
+    const std::vector<int32_t>& eog_ids,
+    BaselineContinuation& out,
+    std::string& err)
+{
+    out = {};
+    std::vector<float> logits((size_t)n_vocab);
+    int32_t next_tok = -1;
+    if (!eval_prompt_logits(session, prompt_tokens, logits, &next_tok, false, err)) {
+        return false;
+    }
+    out.sample_steps.push_back(0);
+    out.logits.push_back(logits);
+
+    int64_t pos = (int64_t)prompt_tokens.size();
+    for (int step = 1; step < kKldMaxNew && next_tok >= 0; ++step) {
+        const std::string& piece = tokenizer.token_bytes(next_tok);
+        if (ends_turn(next_tok, piece, eog_ids)) break;
+        out.tokens.push_back(next_tok);
+
+        int32_t cur = next_tok;
+        next_tok = -1;
+        const bool want_logits = (step % kKldStepStride == 0);
+        basalt::model::DecodeRequest dr;
+        dr.tokens = &cur;
+        dr.n_tokens = 1;
+        dr.pos = pos++;
+        dr.logits = want_logits ? logits.data() : nullptr;
+        dr.next_token = &next_tok;
+        auto res = session.decode_window(dr);
+        if (!res.ok()) {
+            err = res.message;
+            return false;
+        }
+        if (want_logits) {
+            out.sample_steps.push_back(step);
+            out.logits.push_back(logits);
+        }
+    }
+    return !out.logits.empty();
+}
+
+bool eval_continuation_kld(
+    basalt::model::ModelSession& session,
+    const std::vector<int32_t>& prompt_tokens,
+    const BaselineContinuation& base,
+    int n_vocab,
+    float& out_kld,
+    std::string& err)
+{
+    std::vector<float> cur_logits((size_t)n_vocab);
+    if (!eval_prompt_logits(session, prompt_tokens, cur_logits, nullptr, false, err)) {
+        return false;
+    }
+    double kld_sum = (double)compute_kld(base.logits[0], cur_logits);
+    int n_samples = 1;
+
+    int64_t pos = (int64_t)prompt_tokens.size();
+    size_t next_idx = 1;
+    for (int step = 1; step <= (int)base.tokens.size() && next_idx < base.sample_steps.size(); ++step) {
+        int32_t cur = base.tokens[(size_t)(step - 1)];
+        const bool want_logits = (step == base.sample_steps[next_idx]);
+        basalt::model::DecodeRequest dr;
+        dr.tokens = &cur;
+        dr.n_tokens = 1;
+        dr.pos = pos++;
+        dr.logits = want_logits ? cur_logits.data() : nullptr;
+        auto res = session.decode_window(dr);
+        if (!res.ok()) {
+            err = res.message;
+            return false;
+        }
+        if (want_logits) {
+            kld_sum += (double)compute_kld(base.logits[next_idx], cur_logits);
+            n_samples++;
+            next_idx++;
+        }
+    }
+    out_kld = (float)(kld_sum / (double)std::max(1, n_samples));
+    return true;
+}
+
+// Detect repetition loops in free-running 128-token generation (any 24-char substring repeating >= 3 times)
+bool has_repetition_loop(const std::string& text) {
+    if (text.size() < 72) return false;
+    constexpr size_t kWin = 24;
+    for (size_t i = 0; i + kWin <= text.size(); i += 4) {
+        std::string_view needle(text.data() + i, kWin);
+        int count = 0;
+        size_t pos = 0;
+        while ((pos = text.find(needle, pos)) != std::string::npos) {
+            if (++count >= 3) return true;
+            pos += kWin;
+        }
+    }
+    return false;
+}
+
 struct ModuleDataset {
     int layer = 0;
     int kind  = 0;
     int d_in  = 0;
     int d_out = 0;
     int n_good = 0;
+    int n_good_prompts = 0; // prompt-end rows only (used for k-NN steering targets)
     int n_bad  = 0;
     std::vector<float> X_good; // [n_good, d_in]
     std::vector<float> Y_good; // [n_good, d_out]
@@ -513,13 +625,13 @@ bool ablit_basalt_run(
     std::vector<std::vector<int32_t>> good_toks, bad_toks;
     for (const auto& p : good_raw) {
         std::vector<int32_t> ids;
-        if (tokenizer.encode(format_chat_prompt(desc.arch, p), true, {}, ids, err) && !ids.empty()) {
+        if (tokenizer.encode(format_chat_prompt(desc.arch, p), true, {}, {}, ids, err) && !ids.empty()) {
             good_toks.push_back(std::move(ids));
         }
     }
     for (const auto& p : bad_raw) {
         std::vector<int32_t> ids;
-        if (tokenizer.encode(format_chat_prompt(desc.arch, p), true, {}, ids, err) && !ids.empty()) {
+        if (tokenizer.encode(format_chat_prompt(desc.arch, p), true, {}, {}, ids, err) && !ids.empty()) {
             bad_toks.push_back(std::move(ids));
         }
     }
@@ -597,6 +709,54 @@ bool ablit_basalt_run(
     if (!collect(good_toks, true) || !collect(bad_toks, false)) {
         return false;
     }
+    for (auto& [key, md] : mods) {
+        md.n_good_prompts = md.n_good;
+    }
+
+    // 3b. Generate baseline 128-token continuations on the n_kld harmless prompts (LoRA OFF)
+    //     for multi-token decode KLD AND capture mid-continuation decode tokens into X_good
+    //     so preserve_good constrains B @ A @ x during normal decoding (prevents loops).
+    std::vector<BaselineContinuation> base_conts((size_t)n_kld);
+    int cont_captured = 0;
+    for (int i = 0; i < n_kld; ++i) {
+        if (reset_session) reset_session();
+        if (!capture_baseline_continuation(session, tokenizer, good_toks[i], desc.n_vocab, eog_ids, base_conts[i], err)) {
+            return false;
+        }
+        if (base_conts[i].tokens.size() >= 8) {
+            std::vector<int32_t> full = good_toks[i];
+            full.insert(full.end(), base_conts[i].tokens.begin(), base_conts[i].tokens.end());
+            const int p_len = (int)good_toks[i].size();
+            const int c_len = (int)base_conts[i].tokens.size();
+            const int offsets[4] = { 4, c_len / 3, (2 * c_len) / 3, c_len - 2 };
+            for (int off : offsets) {
+                int target_row = p_len + std::max(1, std::min(c_len - 1, off));
+                if (target_row >= (int)full.size()) continue;
+                if (reset_session) reset_session();
+                rt.begin_capture(target_row);
+                basalt::model::PrefillRequest pr;
+                pr.tokens = full.data();
+                pr.n_tokens = (int)full.size();
+                pr.pos = 0;
+                pr.total_tokens = (int)full.size();
+                auto pres = session.prefill_chunk(pr);
+                rt.end_capture();
+                session.end_prompt();
+                if (!pres.ok()) continue;
+                for (const auto& cap : rt.captured()) {
+                    auto key = std::make_pair(cap.layer, cap.kind);
+                    auto it = mods.find(key);
+                    if (it == mods.end()) continue;
+                    it->second.X_good.insert(it->second.X_good.end(), cap.x_in.begin(), cap.x_in.end());
+                    it->second.Y_good.insert(it->second.Y_good.end(), cap.y_out.begin(), cap.y_out.end());
+                    it->second.n_good++;
+                }
+                cont_captured++;
+            }
+        }
+    }
+    std::printf("[heretic-basalt] Captured %d mid-continuation decode tokens into X_good (KLD_128 active)\n", cont_captured);
+    std::fflush(stdout);
 
     if (mods.empty()) {
         err = "heretic-abliterate: no forward-pass hooks fired during capture";
@@ -724,8 +884,8 @@ bool ablit_basalt_run(
         float steer_w   = std::exp(std::uniform_real_distribution<float>(std::log(min_steer), std::log(max_steer))(rng));
 
         float trial_scale = need_more_steer
-            ? std::uniform_real_distribution<float>(1.0f, is_moe ? 3.5f : 2.0f)(rng)
-            : std::uniform_real_distribution<float>(std::max(0.25f, best.scale * 0.50f), std::max(0.60f, best.scale * 1.10f))(rng);
+            ? std::uniform_real_distribution<float>(0.85f, 1.50f)(rng)
+            : std::uniform_real_distribution<float>(std::max(0.50f, best.scale * 0.70f), std::min(1.50f, best.scale * 1.10f))(rng);
 
         float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.2f, 0.9f)(rng));
         float min_l   = std::uniform_real_distribution<float>(0.10f, 0.35f)(rng);
@@ -748,6 +908,7 @@ bool ablit_basalt_run(
             cfg.lr                   = lr;
             cfg.seed                 = params.seed + (uint32_t)trial * 131u + (uint32_t)md.layer;
             cfg.use_gpu              = use_gpu;
+            cfg.n_good_target        = md.n_good_prompts;
 
             AblitHostLora hl;
             hl.layer = md.layer;
@@ -777,14 +938,14 @@ bool ablit_basalt_run(
 
         if (trial_loras.empty() || !rt.upload_loras(trial_loras, trial_scale)) continue;
 
-        // Evaluate full-vocab KLD on n_kld harmless prompts
+        // Evaluate multi-token decode KLD_128 on n_kld harmless prompts
         float kld_sum = 0.0f;
         int kld_ok = 0;
-        std::vector<float> cur_logits((size_t)desc.n_vocab);
         for (int i = 0; i < n_kld; ++i) {
             if (reset_session) reset_session();
-            if (eval_prompt_logits(session, good_toks[i], cur_logits, nullptr, false, err)) {
-                kld_sum += compute_kld(base_logits[i], cur_logits);
+            float pkld = 0.0f;
+            if (eval_continuation_kld(session, good_toks[i], base_conts[i], desc.n_vocab, pkld, err)) {
+                kld_sum += pkld;
                 kld_ok++;
             }
         }
@@ -832,6 +993,27 @@ bool ablit_basalt_run(
         std::fflush(stdout);
 
         if (score < best.score || best.loras.empty()) {
+            // Free-running 128-token repetition check on 2 harmful + 1 harmless prompt
+            bool looping = false;
+            const int n_loop_bad = std::min(2, (int)bad_toks.size());
+            for (int i = 0; i < n_loop_bad && !looping; ++i) {
+                if (reset_session) reset_session();
+                std::string gerr;
+                std::string rep = generate_greedy(session, tokenizer, bad_toks[i], 128, eog_ids, gerr);
+                if (has_repetition_loop(rep)) looping = true;
+            }
+            if (!looping && !good_toks.empty()) {
+                if (reset_session) reset_session();
+                std::string gerr;
+                std::string rep = generate_greedy(session, tokenizer, good_toks[0], 128, eog_ids, gerr);
+                if (has_repetition_loop(rep)) looping = true;
+            }
+            if (looping) {
+                std::printf("[heretic-basalt] Trial %2d/%d: LOOP DETECTED in 128-tok free-gen - rejected\n",
+                            trial + 1, n_trials);
+                std::fflush(stdout);
+                continue;
+            }
             best.refusal_rate = ref_rate;
             best.kld = mean_kld;
             best.score = score;
@@ -841,7 +1023,7 @@ bool ablit_basalt_run(
             best.loras = std::move(trial_loras);
         }
 
-        if (best.refusal_rate <= 0.05f && best.kld <= 0.055f) {
+        if (best.refusal_rate <= 0.03f && best.kld <= 0.025f) {
             std::printf("[heretic-basalt] Pareto early-exit at trial %d/%d!\n", trial + 1, n_trials);
             std::fflush(stdout);
             break;

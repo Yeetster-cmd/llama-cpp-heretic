@@ -164,7 +164,8 @@ bool ablit_compute_lora_ara_cuda(
     cublasHandle_t handle = cb.handle;
     if (!handle) { cudaSetDevice(prev_dev); return false; }
 
-    const int kk_g = std::min(cfg.neighbor_count, n_good);
+    const int n_good_tgt = (cfg.n_good_target > 0 && cfg.n_good_target < n_good) ? cfg.n_good_target : n_good;
+    const int kk_g = std::min(cfg.neighbor_count, n_good_tgt);
     const int kk_b = std::min(cfg.neighbor_count, n_bad);
 
     cuda_buf d_Xg, d_Yg, d_Xb, d_Yb, d_A, d_B, d_Hg, d_Hb, d_dYg, d_nYb;
@@ -238,13 +239,13 @@ bool ablit_compute_lora_ara_cuda(
         // MSE grad on dY_g
         k_mse_grad<<<((size_t) n_good * do_ + threads - 1) / threads, threads>>>(d_dYg.ptr, d_gYg.ptr, mse_grad_scale, (size_t) n_good * do_);
 
-        // Pairwise distances on GPU
-        k_pairwise_dist<<<dim3(n_bad, n_good), 256>>>(d_nYb.ptr, d_Yg.ptr, d_Dg.ptr, n_bad, n_good, do_);
-        k_pairwise_dist<<<dim3(n_bad, n_bad),  256>>>(d_nYb.ptr, d_Yb.ptr, d_Db.ptr, n_bad, n_bad,  do_);
-        cudaMemcpy(h_Dg.data(), d_Dg.ptr, h_Dg.size() * sizeof(float), cudaMemcpyDeviceToHost);
+        // Pairwise distances on GPU (k-NN targets restricted to prompt-end Y_good[0..n_good_tgt-1])
+        k_pairwise_dist<<<dim3(n_bad, n_good_tgt), 256>>>(d_nYb.ptr, d_Yg.ptr, d_Dg.ptr, n_bad, n_good_tgt, do_);
+        k_pairwise_dist<<<dim3(n_bad, n_bad),      256>>>(d_nYb.ptr, d_Yb.ptr, d_Db.ptr, n_bad, n_bad,      do_);
+        cudaMemcpy(h_Dg.data(), d_Dg.ptr, (size_t)n_bad * n_good_tgt * sizeof(float), cudaMemcpyDeviceToHost);
         cudaMemcpy(h_Db.data(), d_Db.ptr, h_Db.size() * sizeof(float), cudaMemcpyDeviceToHost);
 
-        const float dist_g = select_topk(h_Dg, n_bad, n_good, kk_g, h_tk_idx_g, h_tk_dist_g) * inv_sqrt_d;
+        const float dist_g = select_topk(h_Dg, n_bad, n_good_tgt, kk_g, h_tk_idx_g, h_tk_dist_g) * inv_sqrt_d;
         const float dist_b = select_topk(h_Db, n_bad, n_bad,  kk_b, h_tk_idx_b, h_tk_dist_b) * inv_sqrt_d;
         const float approx_loss = cfg.steer_bad_weight * (dist_g - cfg.overcorrect_weight * dist_b);
         if (step == 0) out_res.initial_loss = approx_loss;

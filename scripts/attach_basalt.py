@@ -140,11 +140,15 @@ def main() -> int:
     # 3. src/program/cli/arguments.cpp
     ok &= patch_file(root / "src/program/cli/arguments.cpp", [
         ("after",
+         '#include "arguments.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("after",
          'else if (a == "--stop-eos") o.stop_eos = true;',
          '        else if (a == "--abliterate" || a == "--abliteration") {\n'
          '            const std::string v = next(a.c_str());\n'
          '            o.abliteration.enabled = true;\n'
          '            o.abliteration.init_without_apply = (v == "off" || v == "0" || v == "false");\n'
+         '            heretic::AblitRuntime::instance().set_requested(true);\n'
          '        }\n'
          '        else if (a == "--abliterate-trials") o.abliteration.trials = std::atoi(next("--abliterate-trials"));\n'
          '        else if (a == "--abliterate-device") o.abliteration.device = next("--abliterate-device");\n'
@@ -154,7 +158,7 @@ def main() -> int:
          '        else if (a == "--abliterate-rank") o.abliteration.lora_rank = std::atoi(next("--abliterate-rank"));'),
     ], args.detach, args.check)
 
-    # 4. src/models/gemma4/session.cpp (decode hooks)
+    # 4. src/models/gemma4/session.cpp (decode hooks + CUDA graph invalidation on LoRA generation change)
     ok &= patch_file(root / "src/models/gemma4/session.cpp", [
         ("after",
          '#include "models/gemma4/model.hpp"',
@@ -165,6 +169,17 @@ def main() -> int:
         ("after",
          "product(w.down, x.mlp, E, rows);",
          "            heretic::ablit_hook_bf16(l, heretic::ABLIT_MOD_FFN_DOWN, x.act, x.mlp, rows, (int)w.down.K, E, stream_);"),
+        ("after",
+         "    bool launch_window(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err) {",
+         "        if (const uint64_t g = heretic::AblitRuntime::instance().generation(); g != ablit_gen_) {\n"
+         "            cudaStreamSynchronize(stream_);\n"
+         "            graphs_.clear();\n"
+         "            direct_.clear();\n"
+         "            ablit_gen_ = g;\n"
+         "        }"),
+        ("after",
+         "    std::map<uint64_t, core::CapturedGraph> graphs_;   // by window shape: full layers' bound, head rows, rows",
+         "    uint64_t ablit_gen_ = 0;"),
     ], args.detach, args.check)
 
     # 5. src/models/gemma4/prompt.cpp (prefill hooks)
@@ -186,8 +201,11 @@ def main() -> int:
          '#include "run.hpp"',
          '#include "ablit_basalt_runtime.h"'),
         ("after",
-         'if (!native_proj(m.gemm, wo, m.y_h, m.bo, T, v.name("ssm_out.weight"), err)) return false;',
-         "    heretic::ablit_hook_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, m.y_h, m.bo, T, (int)wo->ne0, (int)wo->ne1, m.cs);"),
+         '        if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))\n            return false;',
+         '        heretic::ablit_hook_i8_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, (const int8_t*)plane, i8::plane_scales(plane, T, K), m.bo, (int)T, (int)wo->ne0, (int)wo->ne1, m.cs);'),
+        ("after",
+         '        if (!dense_proj(m.gemm, true, v, m.yn, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))\n            return false;',
+         '        heretic::ablit_hook_f16_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, m.yn, m.bo, (int)T, (int)wo->ne0, (int)wo->ne1, m.cs);'),
     ], args.detach, args.check)
 
     ok &= patch_file(root / "src/models/qwen4exp/prefill/qsa.cpp", [
@@ -195,8 +213,44 @@ def main() -> int:
          '#include "run.hpp"',
          '#include "ablit_basalt_runtime.h"'),
         ("after",
-         'if (!native_proj(m.gemm, wo, m.attn_h, m.bo, T, v.name("attn_output.weight"), err)) return false;',
-         "    heretic::ablit_hook_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, m.attn_h, m.bo, T, (int)wo->ne0, (int)wo->ne1, m.cs);"),
+         '    if (!dense_proj(m.gemm, g.native_dense, v, rows_i8 ? nullptr : m.attn_h, T, {{"attn_output.weight", wo, m.bo}}, err,\n                    i8::Epilogue::StoreBF16))\n        return false;',
+         '    if (rows_i8)\n'
+         '        heretic::ablit_hook_i8_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, (const int8_t*)plane, i8::plane_scales(plane, T, ZV), m.bo, (int)T, (int)wo->ne0, (int)wo->ne1, m.cs);\n'
+         '    else\n'
+         '        heretic::ablit_hook_f16_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, m.attn_h, m.bo, (int)T, (int)wo->ne0, (int)wo->ne1, m.cs);'),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/qwen4exp/decode/verify/capture.cpp", [
+        ("after",
+         '#include "common.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("before",
+         "    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {",
+         "    if (heretic::AblitRuntime::instance().is_requested()) heretic::AblitRuntime::instance().init();"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/qwen4exp/decode/verify/batch_capture.cpp", [
+        ("after",
+         '#include "common.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("before",
+         "    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {",
+         "    if (heretic::AblitRuntime::instance().is_requested()) heretic::AblitRuntime::instance().init();"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/qwen4exp/serve/slots.cpp", [
+        ("after",
+         '#include "basalt/core/device_copy.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("before",
+         "    const bool ok = slot_read_with_mrope(window, own_table, [&](bool select) {",
+         "    if (heretic::AblitRuntime::instance().is_capturing()) {\n"
+         "        const bool cap_ok = read_prompt();\n"
+         "        sp.should_stop = nullptr;\n"
+         "        read_no_split_ = false;\n"
+         "        committed = cap_ok;\n"
+         "        return cap_ok ? 0 : 1;\n"
+         "    }"),
     ], args.detach, args.check)
 
     ok &= patch_file(root / "src/models/qwen4exp/prefill/shared_expert.cpp", [
@@ -204,8 +258,12 @@ def main() -> int:
          '#include "run.hpp"',
          '#include "ablit_basalt_runtime.h"'),
         ("after",
-         'if (!native_proj(m.gemm, wsd, m.sh_h, m.shared, T, v.name("ffn_down_shexp.weight"), err)) return false;',
-         "    heretic::ablit_hook_bf16((int)v.layer(), heretic::ABLIT_MOD_FFN_DOWN, m.sh_h, m.shared, T, (int)wsd->ne0, (int)wsd->ne1, m.cs);"),
+         '        if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))\n            return false;',
+         '        void* plane = m.gemm.i8_plane();\n'
+         '        heretic::ablit_hook_i8_bf16((int)v.layer(), heretic::ABLIT_MOD_FFN_DOWN, (const int8_t*)plane, i8::plane_scales(plane, T, SFF), m.shared, (int)T, (int)wsd->ne0, (int)wsd->ne1, m.cs);'),
+        ("after",
+         '        if (!dense_proj(m.gemm, true, v, m.sgate, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))\n            return false;',
+         '        heretic::ablit_hook_f16_bf16((int)v.layer(), heretic::ABLIT_MOD_FFN_DOWN, m.sgate, m.shared, (int)T, (int)wsd->ne0, (int)wsd->ne1, m.cs);'),
     ], args.detach, args.check)
 
     # 7. src/program/serve/protocol.cpp (live ABLITERATE scale command + INFO reporting)

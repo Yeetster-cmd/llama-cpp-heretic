@@ -367,23 +367,6 @@ def main() -> int:
          '                props["reasoning_efforts"] = list(_efforts)'),
     ], args.detach, args.check)
 
-    # 9b. src/models/qwen4exp/serve/kv.cpp (return any active prompt loan before elastic KV shrink)
-    ok &= patch_file(root / "src/models/qwen4exp/serve/kv.cpp", [
-        ("after",
-         '#include "qfn_engine.hpp"',
-         '#include "qfn_read.hpp"'),
-        ("before",
-         '    for (const PfPart& p : pf_parts)\n'
-         '        if (!p.lent.empty()) { e = "elastic KV: a prompt\'s loan is still out"; return false; }',
-         '    for (const PfPart& p : pf_parts) {\n'
-         '        if (!p.lent.empty()) {\n'
-         '            QfnRead rd(*this, nullptr, nullptr, 0);\n'
-         '            if (!rd.finish(e)) return false;\n'
-         '            break;\n'
-         '        }\n'
-         '    }'),
-    ], args.detach, args.check)
-
     # 9c. src/models/qwen4exp/decode/mtp/prefill.cpp (skip MTP prefill during ARA activation capture)
     ok &= patch_file(root / "src/models/qwen4exp/decode/mtp/prefill.cpp", [
         ("after",

@@ -255,6 +255,7 @@ AblitRuntime::~AblitRuntime() {
     clear_loras();
     if (d_scale_) cudaFree(d_scale_);
     if (d_tmp_h_) cudaFree(d_tmp_h_);
+    if (d_graph_h_) cudaFree(d_graph_h_);
 }
 
 void AblitRuntime::init(int device_id) {
@@ -269,9 +270,12 @@ void AblitRuntime::init(int device_id) {
     float zero = 0.0f;
     cudaMemcpy(d_scale_, &zero, sizeof(float), cudaMemcpyHostToDevice);
 
-    // Pre-allocate scratch for up to 2048 rows * 64 rank (512 KB) + graph capture pool (16 MB)
+    // Pre-allocate resizable scratch for non-graph hooks (prefill/decode)
     tmp_h_cap_ = 2048 * 64;
-    cudaMalloc(&d_tmp_h_, (tmp_h_cap_ + (size_t)kMaxGraphSlots * 16384) * sizeof(float));
+    cudaMalloc(&d_tmp_h_, tmp_h_cap_ * sizeof(float));
+
+    // Pre-allocate immutable scratch + graph capture pool for pre-captured CUDA graphs (never freed/reallocated)
+    cudaMalloc(&d_graph_h_, (kGraphHCap + (size_t)kMaxGraphSlots * 16384) * sizeof(float));
 
     // Pre-allocate indirect slot tables for pre-captured CUDA graphs
     cudaMalloc(&d_slot_A_, kMaxGraphSlots * sizeof(float*));
@@ -424,8 +428,8 @@ void AblitRuntime::hook_graph_f32(int layer, int kind, const float* x_f32, float
     auto& gs = graph_caps_[slot];
     if (gs.d_x == nullptr && d_in <= 8192 && d_out <= 8192) {
         gs.layer = layer; gs.kind = kind; gs.d_in = d_in; gs.d_out = d_out;
-        // Use pre-allocated pool offset (no cudaMalloc during CUDA graph capture!)
-        gs.d_x = d_tmp_h_ + tmp_h_cap_ + (size_t)slot * 16384;
+        // Use immutable pre-allocated graph pool offset (no cudaMalloc during CUDA graph capture, never reallocated!)
+        gs.d_x = d_graph_h_ + kGraphHCap + (size_t)slot * 16384;
         gs.d_y = gs.d_x + 8192;
     }
     if (gs.d_x && gs.d_y) {
@@ -436,10 +440,10 @@ void AblitRuntime::hook_graph_f32(int layer, int kind, const float* x_f32, float
 
     dim3 grid_a(32, rows); // up to rank 32
     graph_lora_proj_a_f32_kernel<<<grid_a, 256, 0, s>>>(
-        x_f32, d_slot_A_, d_slot_rank_, d_tmp_h_, d_scale_, slot, rows, d_in);
+        x_f32, d_slot_A_, d_slot_rank_, d_graph_h_, d_scale_, slot, rows, d_in);
     dim3 grid_b((d_out + 255) / 256, rows);
     graph_lora_proj_b_add_kernel<<<grid_b, 256, 0, s>>>(
-        d_tmp_h_, d_slot_B_, d_slot_rank_, y_f32, d_scale_, slot, rows, d_out);
+        d_graph_h_, d_slot_B_, d_slot_rank_, y_f32, d_scale_, slot, rows, d_out);
 }
 
 const AblitLayerLora* AblitRuntime::find_lora(int layer, int kind) const {

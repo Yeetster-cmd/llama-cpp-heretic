@@ -122,9 +122,11 @@ private:
     uint64_t generation_ = 1;
     std::string lora_path_;
 
-    float* d_scale_ = nullptr; // 1 float on GPU
-    float* d_tmp_h_ = nullptr; // [max_rows * max_rank] scratch on GPU
+    float* d_scale_   = nullptr; // 1 float on GPU
+    float* d_tmp_h_   = nullptr; // [max_rows * max_rank] resizable scratch for non-graph hooks
     size_t tmp_h_cap_ = 0;
+    float* d_graph_h_ = nullptr; // immutable scratch + graph_caps pool for pre-captured CUDA graphs
+    static constexpr size_t kGraphHCap = 2048 * 64;
 
     // Flat lookup table: [layer * ABLIT_MAX_MODS + kind]
     std::vector<AblitLayerLora> loras_;

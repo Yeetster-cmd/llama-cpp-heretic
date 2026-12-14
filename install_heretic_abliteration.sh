@@ -10,7 +10,7 @@ fi
 BASALT_DIR="$(cd "$1" && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DETACH="${2:-}"
-MODELS="${BASALT_MODELS:-gemma4;qwen4exp}"
+MODELS="${BASALT_MODELS:-all}"
 
 if [ "$DETACH" = "--detach" ]; then
     echo "[heretic-basalt] Detaching from $BASALT_DIR..."

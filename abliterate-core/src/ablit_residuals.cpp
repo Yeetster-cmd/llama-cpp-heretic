@@ -358,7 +358,12 @@ static std::vector<llama_token> tokenize_prompt_with_template(
             inputs.add_generation_prompt = true;
             inputs.enable_thinking = false;
             auto res = common_chat_templates_apply(tmpls, inputs);
-            std::string rendered = res.prompt.str();
+            std::string rendered;
+            if constexpr (std::is_same_v<std::decay_t<decltype(res.prompt)>, std::string>) {
+                rendered = res.prompt;
+            } else {
+                rendered = res.prompt.str();
+            }
             if (!rendered.empty()) {
                 formatted = std::move(rendered);
             }

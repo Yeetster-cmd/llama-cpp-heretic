@@ -395,6 +395,25 @@ def main() -> int:
                 continue
 
             if anchor not in text:
+                # Fallback for older llama.cpp where launch_slot_with_task uses `if (!task.params.lora.empty())`
+                alt_anchor = "        // process per-request lora adapters\n        if (!task.params.lora.empty()) {"
+                if h.rel_path == "tools/server/server-context.cpp" and "construct_lora_list" in anchor and alt_anchor in text:
+                    alt_code = (
+                        "        if (abliterate_lora_idx >= 0 && abliterate_lora_idx < (int) params_base.lora_adapters.size() && task.params.abliterate_scale.has_value()) {\n"
+                        "            float s = task.params.abliterate_scale.value();\n"
+                        "            float eff = (s < 0.0f) ? abliterate_default_active_scale : s;\n"
+                        "            if (eff < 0.0f || eff > 2.5f) {\n"
+                        '                SRV_WRN("clamping per-request abliterate_scale %.3f to [0.0, 2.5]\\n", eff);\n'
+                        "                eff = std::max(0.0f, std::min(2.5f, eff));\n"
+                        "            }\n"
+                        "            task.params.lora[abliterate_lora_idx] = eff;\n"
+                        "        }"
+                    )
+                    alt_block = f"{begin}\n{alt_code}\n{end}"
+                    if not args.check:
+                        text = text.replace(alt_anchor, alt_block + "\n" + alt_anchor, 1)
+                    print(f"[OK] {rel_path} (hook #{idx + 1}, legacy-lora)")
+                    continue
                 print(f"[FAIL] Anchor not found in {rel_path}: {anchor!r}", file=sys.stderr)
                 all_ok = False
                 continue

@@ -11,23 +11,24 @@ usage() {
 Usage: $(basename "$0") <path-to-llama.cpp> [options]
 
 Options:
-  --check             Dry-run: verify all semantic hooks match this llama.cpp version
   --detach            Cleanly remove all injected hooks (run before 'git pull')
-  --build             Configure and build llama-server, llama-cli, and test-abliteration
+  --check             Dry-run: verify all semantic hooks match this llama.cpp version
+  --no-build          Attach hooks only (skip CMake configure/build)
+  --build             (Default) Configure and build llama-server, llama-cli, and test-abliteration
   --build-dir <dir>   CMake build directory (default: build)
-  --cuda              Force -DGGML_CUDA=ON (auto-detected if nvcc is in PATH)
+  --cuda              Force -DGGML_CUDA=ON (default: auto-detected if nvcc is in PATH)
   --cpu-only          Force -DGGML_CUDA=OFF
   -j <N>              Parallel build jobs (default: nproc)
   -h, --help          Show this help message
 
 Examples:
-  # Attach + build with CUDA on a fresh llama.cpp checkout:
-  $(basename "$0") /path/to/llama.cpp --build --cuda
+  # Plug & Play attach + auto-build (auto-detects CUDA and CPU cores):
+  $(basename "$0") /path/to/llama.cpp
 
   # Update upstream llama.cpp cleanly:
   $(basename "$0") /path/to/llama.cpp --detach
   git -C /path/to/llama.cpp pull
-  $(basename "$0") /path/to/llama.cpp --build --cuda
+  $(basename "$0") /path/to/llama.cpp
 EOF
 }
 
@@ -38,7 +39,7 @@ fi
 
 LLAMA_DIR=""
 MODE="attach"
-DO_BUILD=0
+DO_BUILD=1
 BUILD_DIR="build"
 CUDA_FLAG="auto"
 JOBS="$(nproc 2>/dev/null || echo 8)"
@@ -49,6 +50,7 @@ while [[ $# -gt 0 ]]; do
         --check) MODE="check"; shift ;;
         --detach) MODE="detach"; shift ;;
         --build) DO_BUILD=1; shift ;;
+        --no-build) DO_BUILD=0; shift ;;
         --build-dir) BUILD_DIR="$2"; shift 2 ;;
         --cuda) CUDA_FLAG="ON"; shift ;;
         --cpu-only) CUDA_FLAG="OFF"; shift ;;

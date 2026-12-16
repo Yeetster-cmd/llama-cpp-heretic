@@ -169,6 +169,7 @@ HOOKS: list[Hook] = [
             "    float abliterate_default_active_scale = 1.0f;\n"
             "    float abliterate_current_scale = 0.0f;\n"
             "    std::string abliterate_lora_path;\n"
+            "    ablit_lora_telemetry abliterate_telemetry;\n"
             "private:"
         ),
     ),
@@ -191,8 +192,9 @@ HOOKS: list[Hook] = [
             "            abliterate_default_active_scale = params_base.abliteration.scale;\n"
             "            const float init_scale = params_base.abliteration.init_without_apply ? 0.0f : params_base.abliteration.scale;\n"
             "            abliterate_current_scale = init_scale;\n"
-            '            params_base.lora_adapters.push_back({ abliterate_lora_path, init_scale, "", "", ablit_ptr });\n'
+            "            params_base.lora_adapters.push_back({ abliterate_lora_path, init_scale, \"\", \"\", ablit_ptr });\n"
             "            abliterate_lora_idx = (int) params_base.lora_adapters.size() - 1;\n"
+            "            ablit_read_lora_telemetry(abliterate_lora_path, abliterate_telemetry);\n"
             '            SRV_INF("Heretic runtime abliteration ready (lora_id=%d, scale=%.2f, path=%s)\\n", abliterate_lora_idx, init_scale, abliterate_lora_path.c_str());\n'
             "        }"
         ),
@@ -205,7 +207,12 @@ HOOKS: list[Hook] = [
             "        auto out = task.params.lora.empty() ? params_base.lora_adapters : construct_lora_list(task.params.lora);\n"
             "        if (abliterate_lora_idx >= 0 && abliterate_lora_idx < (int) out.size() && task.params.abliterate_scale.has_value()) {\n"
             "            float s = task.params.abliterate_scale.value();\n"
-            "            out[abliterate_lora_idx].scale = (s < 0.0f) ? abliterate_default_active_scale : s;\n"
+            "            float eff = (s < 0.0f) ? abliterate_default_active_scale : s;\n"
+            "            if (eff < 0.0f || eff > 2.5f) {\n"
+            '                SRV_WRN("clamping per-request abliterate_scale %.3f to [0.0, 2.5]\\n", eff);\n'
+            "                eff = std::max(0.0f, std::min(2.5f, eff));\n"
+            "            }\n"
+            "            out[abliterate_lora_idx].scale = eff;\n"
             "        }\n"
             "        return out;\n"
             "        // (original return shadowed below)"
@@ -225,6 +232,15 @@ HOOKS: list[Hook] = [
             "            const float ab_sc = (ab_idx >= 0) ? ctx_server.abliterate_current_scale : 0.0f;\n"
             '            ab_info["scale"]   = ab_sc;\n'
             '            ab_info["enabled"] = (ab_sc != 0.0f);\n'
+            "            if (ctx_server.abliterate_telemetry.valid) {\n"
+            '                ab_info["tf_kld"]         = ctx_server.abliterate_telemetry.tf_kld;\n'
+            '                ab_info["val_tf_kld"]     = ctx_server.abliterate_telemetry.val_tf_kld;\n'
+            '                ab_info["refusal_before"] = ctx_server.abliterate_telemetry.refusal_before;\n'
+            '                ab_info["refusal_after"]  = ctx_server.abliterate_telemetry.refusal_after;\n'
+            '                ab_info["val_refusal"]    = ctx_server.abliterate_telemetry.val_refusal;\n'
+            '                ab_info["active_modules"] = ctx_server.abliterate_telemetry.active_modules;\n'
+            '                ab_info["mean_rank"]      = ctx_server.abliterate_telemetry.mean_rank;\n'
+            "            }\n"
             '            props_ablit["abliteration"] = ab_info;\n'
             "            res->ok(props_ablit);\n"
             "            return res;"
@@ -260,6 +276,15 @@ HOOKS: list[Hook] = [
             '        j["default_active_scale"] = ctx_server.abliterate_default_active_scale;\n'
             '        j["lora_id"] = idx;\n'
             '        j["path"] = ctx_server.abliterate_lora_path;\n'
+            "        if (ctx_server.abliterate_telemetry.valid) {\n"
+            '            j["tf_kld"]         = ctx_server.abliterate_telemetry.tf_kld;\n'
+            '            j["val_tf_kld"]     = ctx_server.abliterate_telemetry.val_tf_kld;\n'
+            '            j["refusal_before"] = ctx_server.abliterate_telemetry.refusal_before;\n'
+            '            j["refusal_after"]  = ctx_server.abliterate_telemetry.refusal_after;\n'
+            '            j["val_refusal"]    = ctx_server.abliterate_telemetry.val_refusal;\n'
+            '            j["active_modules"] = ctx_server.abliterate_telemetry.active_modules;\n'
+            '            j["mean_rank"]      = ctx_server.abliterate_telemetry.mean_rank;\n'
+            "        }\n"
             "        res->ok(j);\n"
             "        return res;\n"
             "    };\n"
@@ -275,6 +300,10 @@ HOOKS: list[Hook] = [
             "        float new_scale = ctx_server.abliterate_default_active_scale;\n"
             '        if (body.contains("scale")) {\n'
             '            new_scale = body.at("scale").get<float>();\n'
+            "            if (new_scale < 0.0f || new_scale > 2.5f) {\n"
+            '                SRV_WRN("clamping POST /abliterate scale %.3f to [0.0, 2.5]\\n", new_scale);\n'
+            "                new_scale = std::max(0.0f, std::min(2.5f, new_scale));\n"
+            "            }\n"
             '        } else if (body.contains("enabled")) {\n'
             '            new_scale = body.at("enabled").get<bool>() ? ctx_server.abliterate_default_active_scale : 0.0f;\n'
             "        } else {\n"
@@ -373,7 +402,12 @@ def main() -> int:
             block = f"{begin}\n{h.code}\n{end}"
             if not args.check:
                 if h.position == "after":
-                    text = text.replace(anchor, anchor + "\n" + block, 1)
+                    pos = text.find(anchor) + len(anchor)
+                    nl = text.find("\n", pos)
+                    if nl == -1:
+                        text = text + "\n" + block
+                    else:
+                        text = text[:nl] + "\n" + block + text[nl:]
                 else:
                     text = text.replace(anchor, block + "\n" + anchor, 1)
             print(f"[OK] {rel_path} (hook #{idx + 1})")

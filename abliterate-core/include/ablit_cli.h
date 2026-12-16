@@ -62,14 +62,15 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
 
     add_opt(common_arg(
         {"--abliterate-fast"},
-        "fast single-pass ARA preset: 1 trial, 16 prompt pairs, rank 8, 35 steps",
+        "fast single-pass ARA preset: 1 trial, 32 prompt pairs, rank 8, 10 steps",
         [](common_params & params) {
             params.abliteration.enabled = true;
             params.abliteration.fast_preset = true;
             params.abliteration.trials = 1;
-            params.abliteration.max_prompts = 16;
+            params.abliteration.max_prompts = 32;
             params.abliteration.lora_rank = 8;
-            params.abliteration.ara_steps = 35;
+            params.abliteration.ara_steps = 10;
+            params.abliteration.seq_blocks = 1;
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
@@ -86,6 +87,45 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
         "only ablate attn_output (leave ffn_down untouched)",
         [](common_params & params) {
             params.abliteration.attn_only = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+
+    add_opt(common_arg(
+        {"--abliterate-max-kld"}, "VAL",
+        "maximum teacher-forced KLD guardrail for Pareto knee selection (default: 0.05)",
+        [](common_params & params, const std::string & value) {
+            params.abliteration.max_kld = std::stof(value);
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+
+    add_opt(common_arg(
+        {"--abliterate-tf-kld-tokens"}, "N",
+        "number of teacher-forced continuation tokens for KLD evaluation (default: 24)",
+        [](common_params & params, int value) {
+            params.abliteration.tf_kld_tokens = value > 0 ? value : 1;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+
+    add_opt(common_arg(
+        {"--abliterate-seq-blocks"}, "N",
+        "number of sequential block-wise capture passes on top finalists (default: 1; use 3 to reduce cross-layer drift)",
+        [](common_params & params, int value) {
+            params.abliteration.seq_blocks = value > 0 ? value : 1;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+
+    add_opt(common_arg(
+        {"--abliterate-ridge-init"}, "on|off",
+        "enable dual N x N ridge warm start before AdamW refinement (default: on)",
+        [](common_params & params, const std::string & value) {
+            if (value == "off" || value == "false" || value == "0") {
+                params.abliteration.ridge_warm_start = false;
+                if (params.abliteration.ara_steps < 30) params.abliteration.ara_steps = 40;
+            } else if (value == "on" || value == "true" || value == "1") {
+                params.abliteration.ridge_warm_start = true;
+            } else {
+                throw std::invalid_argument("invalid value for --abliterate-ridge-init: expected 'on' or 'off'");
+            }
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
@@ -115,7 +155,7 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
 
     add_opt(common_arg(
         {"--abliterate-max-prompts"}, "N",
-        "maximum contrasting prompt pairs for ARA calibration (default: 32)",
+        "maximum contrasting prompt pairs for ARA calibration (default: 64)",
         [](common_params & params, int value) {
             params.abliteration.max_prompts = value;
         }

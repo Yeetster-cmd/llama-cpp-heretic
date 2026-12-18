@@ -545,7 +545,7 @@ def main() -> int:
              '    if (ablit_l_ >= 0) heretic::ablit_hook_f32(ablit_l_, heretic::ABLIT_MOD_ATTN_O, w.gn, w.upd, rows,\n'
              '                                            (int) b.gdp.out.K, (int) b.gdp.out.rows, stream_);'),
             ("after",
-             '    mx8(w, s.out, w.att, rows, out);',
+             '    mx8(w, s.out, w.att, rows, out, !use_q8);',
              '    if (ablit_l_ >= 0) heretic::ablit_hook_f32(ablit_l_, heretic::ABLIT_MOD_ATTN_O, w.att, out, rows,\n'
              '                                            (int) s.out.K, (int) s.out.rows, stream_);'),
             ("after",
@@ -561,8 +561,11 @@ def main() -> int:
              '#include "models/mistral5/prompt.hpp"',
              '#include "ablit_basalt_runtime.h"'),
             ("before",
-             '        body(w, rows, 0, keys_of(pos0 + rows - 1), false);',
+             '        if (S == 1) body(w, rows, 0, keys_of(pos0 + rows - 1), false);',
              '        heretic::AblitRuntime::instance().set_capture_base((int)pos0);   // chunk rows are window-local; the capture target is global'),
+            ("before",
+             '                body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi);',
+             '                heretic::AblitRuntime::instance().set_capture_base((int) at(s));   // per-slice staging (#3190): hook rows are slice-local to their own position'),
         ], args.detach, args.check)
 
         ok &= patch_file(root / "src/models/mistral5/session_internal.hpp", [

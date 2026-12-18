@@ -112,19 +112,22 @@ def main() -> int:
     root = args.basalt_dir.resolve()
     ok = True
 
-    # 1. CMakeLists.txt
+    # 1. CMakeLists.txt (include dir + lib must precede every model target; links use real target names)
     ok &= patch_file(root / "CMakeLists.txt", [
-        ("before",
-         "add_executable(basalt src/program/generate.cpp",
+        ("after",
+         "include(cmake/target_arch.cmake)",
          "include_directories(${CMAKE_SOURCE_DIR}/abliterate-core/include)\nadd_subdirectory(abliterate-core)"),
         ("after",
          "target_link_libraries(basalt PRIVATE models serve_shared engine_session ${_gpu_runtime_target})",
          "if(TARGET models)\n  target_link_libraries(models PUBLIC heretic-abliterate)\nendif()\n"
          "if(TARGET serve_shared)\n  target_link_libraries(serve_shared PUBLIC heretic-abliterate)\nendif()\n"
          "if(TARGET engine_session)\n  target_link_libraries(engine_session PUBLIC heretic-abliterate)\nendif()\n"
-         "if(TARGET gemma4)\n  target_link_libraries(gemma4 PUBLIC heretic-abliterate)\nendif()\n"
-         "if(TARGET qwen4exp)\n  target_link_libraries(qwen4exp PUBLIC heretic-abliterate)\nendif()\n"
-         "target_link_libraries(basalt PRIVATE heretic-abliterate)"),
+        "if(TARGET model_gemma4)\n  target_link_libraries(model_gemma4 PUBLIC heretic-abliterate)\nendif()\n"
+        "if(TARGET model_qwen4exp)\n  target_link_libraries(model_qwen4exp PUBLIC heretic-abliterate)\nendif()\n"
+        "if(TARGET model_nemochonk)\n  target_link_libraries(model_nemochonk PUBLIC heretic-abliterate)\nendif()\n"
+        "target_link_libraries(basalt PRIVATE heretic-abliterate)\n"
+        "target_link_libraries(basalt PRIVATE core)\n"
+        "if(UNIX)\n  target_link_options(basalt PRIVATE LINKER:--start-group)\nendif()"),
     ], args.detach, args.check)
 
     # 2. include/basalt/program/options.hpp
@@ -238,20 +241,21 @@ def main() -> int:
          "    if (heretic::AblitRuntime::instance().is_requested()) heretic::AblitRuntime::instance().init();"),
     ], args.detach, args.check)
 
-    ok &= patch_file(root / "src/models/qwen4exp/serve/slots.cpp", [
-        ("after",
-         '#include "basalt/core/device_copy.hpp"',
-         '#include "ablit_basalt_runtime.h"'),
-        ("before",
-         "    const bool ok = slot_read_with_mrope(window, own_table, [&](bool select) {",
-         "    if (heretic::AblitRuntime::instance().is_capturing()) {\n"
-         "        const bool cap_ok = read_prompt();\n"
-         "        sp.should_stop = nullptr;\n"
-         "        read_no_split_ = false;\n"
-         "        committed = cap_ok;\n"
-         "        return cap_ok ? 0 : 1;\n"
-         "    }"),
-    ], args.detach, args.check)
+    if (root / "src/models/qwen4exp/serve/slots.cpp").exists():
+        ok &= patch_file(root / "src/models/qwen4exp/serve/slots.cpp", [
+            ("after",
+             '#include "basalt/core/device_copy.hpp"',
+             '#include "ablit_basalt_runtime.h"'),
+            ("before",
+             "    const bool ok = slot_read_with_mrope(window, own_table, [&](bool select) {",
+             "    if (heretic::AblitRuntime::instance().is_capturing()) {\n"
+             "        const bool cap_ok = read_prompt();\n"
+             "        sp.should_stop = nullptr;\n"
+             "        read_no_split_ = false;\n"
+             "        committed = cap_ok;\n"
+             "        return cap_ok ? 0 : 1;\n"
+             "    }"),
+        ], args.detach, args.check)
 
     ok &= patch_file(root / "src/models/qwen4exp/prefill/shared_expert.cpp", [
         ("after",
@@ -432,6 +436,49 @@ def main() -> int:
          "dense_proj(16, wo->native_type, wo->native_data, v_.xq_, v_.bo_, (int) (NH * HD), (int) N, n, cs);",
          "    heretic::ablit_hook_graph_f32((int)l, heretic::ABLIT_MOD_ATTN_O, v_.attn32_, v_.bo_, n, (int)(NH * HD), (int)N, cs);"),
     ], args.detach, args.check)
+
+    # 13. src/models/nemochonk/session.cpp (GDP, DSA Attn, Dense FFN & Shared Expert hooks)
+    # NemoChonk runs one batched forward over W window tokens; prefill takes the W>8 wide path,
+    # decode the W<=4 int8 path. The fp32 down-projection inputs on the wide path are already
+    # post-activation (clamped_relu2_f32 is in-place); on the narrow path the fused quant kernel
+    # only reads d_ffn_h_, so we materialize the post-relu2 fp32 value under an ablit guard and
+    # add the delta after the fact -- baseline math stays bit-identical when ablit is off.
+    if (root / "src/models/nemochonk/session.cpp").exists():
+        ok &= patch_file(root / "src/models/nemochonk/session.cpp", [
+            ("after",
+             '#include "models/nemochonk/session.hpp"',
+             '#include "ablit_basalt_runtime.h"'),
+            # GDP output projection (gated-delta layers).
+            ("after",
+             '            q8_mv_one(T(l, "gdp.wo.weight"), d_gdp_onorm_, d_upd_, D, o_dim);',
+             '            heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_ATTN_O, d_gdp_onorm_, d_upd_, W, o_dim, D, stream_);'),
+            # MQA attention output projection (DSA layers).
+            ("after",
+             '            q8_mv_one(T(l, "attn_output.weight"), d_attn_o_, d_upd_, D, g.n_heads * g.head_dim);',
+             '            heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_ATTN_O, d_attn_o_, d_upd_, W, g.n_heads * g.head_dim, D, stream_);'),
+            # Dense FFN down -- wide path: hidden is post-relu2 fp32 already.
+            ("after",
+             '                q8_mv_one(T(l, "ffn_down.weight"), d_ffn_h_, d_upd_, D, g.n_ff);',
+             '                heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, d_ffn_h_, d_upd_, W, g.n_ff, D, stream_);'),
+            # Dense FFN down -- narrow decode path: projection consumed the int8 hidden; add the delta afterwards.
+            ("after",
+             '                q8_mv(T(l, "ffn_down.weight"), d_upd_, D, g.n_ff);',
+             '                if (heretic::AblitRuntime::instance().is_capturing() || heretic::AblitRuntime::instance().has_loras()) {\n'
+             '                    clamped_relu2_f32(d_ffn_h_, W * g.n_ff, g.relu2_clamp, stream_);\n'
+             '                    heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, d_ffn_h_, d_upd_, W, g.n_ff, D, stream_);\n'
+             '                }'),
+            # Shared-expert down -- wide path.
+            ("after",
+             '                q8_mv_one(T(l, "ffn_down_shexp.weight"), d_ffn_h_, d_upd2_, D, g.n_ff_exp);',
+             '                heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, d_ffn_h_, d_upd2_, W, g.n_ff_exp, D, stream_);'),
+            # Shared-expert down -- narrow decode path.
+            ("after",
+             '                q8_mv(T(l, "ffn_down_shexp.weight"), d_upd2_, D, g.n_ff_exp);',
+             '                if (heretic::AblitRuntime::instance().is_capturing() || heretic::AblitRuntime::instance().has_loras()) {\n'
+             '                    clamped_relu2_f32(d_ffn_h_, W * g.n_ff_exp, g.relu2_clamp, stream_);\n'
+             '                    heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, d_ffn_h_, d_upd2_, W, g.n_ff_exp, D, stream_);\n'
+             '                }'),
+        ], args.detach, args.check)
 
     return 0 if ok else 1
 

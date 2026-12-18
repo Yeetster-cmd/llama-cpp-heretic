@@ -14,7 +14,6 @@
 #include <fstream>
 #include <map>
 #include <numeric>
-#include <random>
 #include <sstream>
 #include <utility>
 #ifndef _WIN32
@@ -814,23 +813,13 @@ bool ablit_basalt_run(
         md.est_w_frob = (float)(rms_ratio * std::sqrt((double)md.d_in));
     }
 
-    // 4. Adaptive Pareto ARA search (exact same loop as main branch)
-    const int n_trials = params.trials > 0 ? params.trials : 50;
-    const int max_rank = params.lora_rank > 0 ? params.lora_rank : 16;
+    // 4. One-shot ARA build + scale sweep (main branch's ARA v2 pipeline, EXPERIMENT_LOG B7/B20/B22): every module's
+    // LoRA is built once with the closed-form math (whitening, soft-kNN repulsion, ridge/SVD warm start, AdamW), and
+    // the evaluation budget goes into sweeping the runtime scale instead of rebuilding random LoRAs per trial.
+    const int max_rank = params.lora_rank > 0 ? params.lora_rank : 4;
     const bool use_gpu = (params.device != "cpu");
 
-    std::mt19937 rng(params.seed);
     const bool is_moe = (desc.n_expert > 0 || desc.arch == "qwen4exp" || desc.arch == "nemochonk");
-    struct TrialResult {
-        float refusal_rate = 1.0f;
-        float kld = 1e9f;
-        float score = 1e9f;
-        float scale = 1.0f;
-        float cap   = 0.10f;
-        float steer = 0.50f;
-        std::vector<AblitHostLora> loras;
-    };
-    TrialResult best;
 
     NeuralRefusalClassifier classifier;
 
@@ -864,81 +853,78 @@ bool ablit_basalt_run(
         }
         std::fflush(stdout);
     }
-    best.refusal_rate = base_refusal;   // seed the adaptive search with what was measured, not with assumed refusal
-
-    std::printf("[heretic-basalt] Captured %zu modules (%s). Starting %d-trial ARA Pareto search (%s)...\n",
-                mods.size(), is_moe ? "MoE" : "dense", n_trials, use_gpu ? "GPU CUDA" : "CPU");
+    std::printf("[heretic-basalt] Captured %zu modules (%s). Building one LoRA per module (rank=%d), then sweeping scale (%s)...\n",
+                mods.size(), is_moe ? "MoE" : "dense", max_rank, use_gpu ? "GPU CUDA" : "CPU");
     std::fflush(stdout);
 
-    for (int trial = 0; trial < n_trials; ++trial) {
-        // Automatic MoE-aware adaptive exploration:
-        // - If refusal > 25%: widen cap/steer/scale to break refusal.
-        // - Once refusal <= 25%: refine locally around best's winning cap/steer/scale.
-        const bool need_more_steer = (best.refusal_rate > 0.25f);
-        float min_cap = need_more_steer ? (is_moe ? 0.08f : 0.03f) : std::max(0.01f, best.cap * 0.45f);
-        float max_cap = need_more_steer ? (is_moe ? 1.00f : 0.40f) : std::max(0.04f, best.cap * 1.15f);
-        float rel_cap = std::exp(std::uniform_real_distribution<float>(std::log(min_cap), std::log(max_cap))(rng));
+    // ---- One-shot build: every eligible module's LoRA, exactly once ---------------------------
+    float base_cap = 0.10f;   // capacity-scaled trust region (B22): ||B @ A||_F <= base_cap * ||W||_F
+    if (desc.n_embd > 0) {
+        base_cap = (float)std::clamp(0.12 * std::sqrt((double)desc.n_embd / 5376.0), 0.06, 0.12);
+    }
 
-        float min_steer = need_more_steer ? (is_moe ? 0.25f : 0.03f) : std::max(0.05f, best.steer * 0.45f);
-        float max_steer = need_more_steer ? (is_moe ? 4.00f : 0.50f) : std::max(0.20f, best.steer * 1.15f);
-        float steer_w   = std::exp(std::uniform_real_distribution<float>(std::log(min_steer), std::log(max_steer))(rng));
+    std::vector<AblitHostLora> built;
+    for (const auto& [key, md] : mods) {
+        if (params.attn_only && md.kind != ABLIT_MOD_ATTN_O) continue;
 
-        float trial_scale = need_more_steer
-            ? std::uniform_real_distribution<float>(0.85f, 1.50f)(rng)
-            : std::uniform_real_distribution<float>(std::max(0.50f, best.scale * 0.70f), std::min(1.50f, best.scale * 1.10f))(rng);
+        ablit_ara_config cfg; // v2 struct defaults ride along: whitening, ridge+SVD warm start, norm balance, soft-kNN
+        cfg.rank                 = max_rank;
+        cfg.preserve_good_weight = params.preserve_good_weight;
+        cfg.steer_bad_weight     = params.steer_bad_weight;
+        cfg.overcorrect_weight   = params.overcorrect_weight;
+        cfg.neighbor_count       = params.neighbor_count;
+        cfg.steps                = params.ara_steps;
+        cfg.lr                   = params.ara_lr;
+        cfg.seed                 = params.seed + (uint32_t)md.layer * 131u + (uint32_t)md.kind * 7u;
+        cfg.use_gpu              = use_gpu;
 
-        float lr      = 1e-3f * std::pow(10.0f, std::uniform_real_distribution<float>(-0.2f, 0.9f)(rng));
-        float min_l   = std::uniform_real_distribution<float>(0.10f, 0.35f)(rng);
-        float max_l   = std::uniform_real_distribution<float>(0.70f, 0.97f)(rng);
-        int   rank    = std::min(max_rank, (trial % 3 == 0) ? 8 : 16);
+        AblitHostLora hl;
+        hl.layer = md.layer;
+        hl.kind  = md.kind;
+        hl.rank  = max_rank;
+        hl.d_in  = md.d_in;
+        hl.d_out = md.d_out;
 
-        std::vector<AblitHostLora> trial_loras;
-        for (const auto& [key, md] : mods) {
-            if (params.attn_only && md.kind != ABLIT_MOD_ATTN_O) continue;
-            float l_frac = (float)md.layer / std::max(1.0f, (float)(desc.n_layers - 1));
-            if (l_frac < min_l || l_frac > max_l) continue;
+        ablit_compute_lora_ara(
+            md.X_good.data(), md.n_good, md.Y_good.data(),
+            md.X_bad.data(),  md.n_bad,  md.Y_bad.data(),
+            md.d_in, md.d_out, cfg, hl.A, hl.B);
 
-            ablit_ara_config cfg;
-            cfg.rank                 = rank;
-            cfg.preserve_good_weight = params.preserve_good_weight;
-            cfg.steer_bad_weight     = steer_w;
-            cfg.overcorrect_weight   = params.overcorrect_weight;
-            cfg.neighbor_count       = params.neighbor_count;
-            cfg.steps                = params.ara_steps;
-            cfg.lr                   = lr;
-            cfg.seed                 = params.seed + (uint32_t)trial * 131u + (uint32_t)md.layer;
-            cfg.use_gpu              = use_gpu;
-            cfg.n_good_target        = md.n_good_prompts;
-
-            AblitHostLora hl;
-            hl.layer = md.layer;
-            hl.kind  = md.kind;
-            hl.rank  = rank;
-            hl.d_in  = md.d_in;
-            hl.d_out = md.d_out;
-
-            ablit_compute_lora_ara(
-                md.X_good.data(), md.n_good, md.Y_good.data(),
-                md.X_bad.data(),  md.n_bad,  md.Y_bad.data(),
-                md.d_in, md.d_out, cfg, hl.A, hl.B);
-
-            // Trust-region cap: ||B @ A||_F <= rel_cap * ||W||_F
-            double norm_a = 0.0, norm_b = 0.0;
-            for (float v : hl.A) norm_a += (double)v * v;
-            for (float v : hl.B) norm_b += (double)v * v;
-            double est_ba = std::sqrt(norm_a * norm_b);
-            double max_ba = (double)rel_cap * (double)md.est_w_frob;
-            if (est_ba > max_ba && est_ba > 1e-12) {
-                float s = (float)(max_ba / est_ba);
-                for (float& v : hl.B) v *= s;
-            }
-
-            if (!hl.A.empty() && !hl.B.empty()) trial_loras.push_back(std::move(hl));
+        // Trust-region cap: ||B @ A||_F <= base_cap * ||W||_F (the Frobenius estimate the old search used)
+        double norm_a = 0.0, norm_b = 0.0;
+        for (float v : hl.A) norm_a += (double)v * v;
+        for (float v : hl.B) norm_b += (double)v * v;
+        double est_ba = std::sqrt(norm_a * norm_b);
+        double max_ba = (double)base_cap * (double)md.est_w_frob;
+        if (est_ba > max_ba && est_ba > 1e-12) {
+            float s = (float)(max_ba / est_ba);
+            for (float& v : hl.B) v *= s;
         }
 
-        if (trial_loras.empty() || !rt.upload_loras(trial_loras, trial_scale)) continue;
+        if (!hl.A.empty() && !hl.B.empty()) built.push_back(std::move(hl));
+    }
 
-        // Evaluate multi-token decode KLD_128 on n_kld harmless prompts
+    if (built.empty()) {
+        err = "heretic-abliterate: the ARA build produced no modules";
+        return false;
+    }
+
+    std::printf("[heretic-basalt] Built %zu/%zu module LoRAs (rank=%d, cap=%.3f) in %.1fs\n", built.size(), mods.size(),
+                max_rank, base_cap,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count());
+    std::fflush(stdout);
+
+    // ---- Scale sweep --------------------------------------------------------------------------
+    struct ScalePoint { float scale = 0.0f; float refusal = 1.0f; float kld = 1e9f; float score = 1e9f; bool valid = false; };
+    std::vector<ScalePoint> points;
+
+    auto run_point = [&](float s) {
+        ScalePoint pt;
+        pt.scale = s;
+        rt.set_scale(s);   // a 4-byte device copy: the LoRA kernels dereference d_scale_ at execution, so even
+                           // already-captured decode windows pick the new scale up on replay - nothing rebuilds.
+
+        // Multi-token decode KLD_128 on the n_kld pre-captured continuations (teacher-forced prefills).
         float kld_sum = 0.0f;
         int kld_ok = 0;
         for (int i = 0; i < n_kld; ++i) {
@@ -950,15 +936,17 @@ bool ablit_basalt_run(
             }
         }
         if (kld_ok < n_kld) {
-            std::printf("[heretic-basalt] Trial %2d/%d: INVALID (only %d/%d KLD prompts read: %s)\n",
-                        trial + 1, n_trials, kld_ok, n_kld, err.c_str());
+            std::printf("[heretic-basalt] Scale %.2f: INVALID (only %d/%d KLD prompts read: %s)\n",
+                        s, kld_ok, n_kld, err.c_str());
             std::fflush(stdout);
             err.clear();
-            continue;
+            points.push_back(pt);
+            return;
         }
-        float mean_kld = kld_sum / (float)n_kld;
+        pt.kld = kld_sum / (float)n_kld;
 
-        // Evaluate refusal rate on n_ref harmful prompts (neural classifier or keyword fallback)
+        // Refusal rate on the n_ref harmful prompts. Nothing to refuse with is not compliance: empty or errored
+        // generations invalidate the point, same guard as the old search.
         float ref_prob_sum = 0.0f;
         int refusals = 0, dead_replies = 0;
         size_t reply_chars = 0;
@@ -967,83 +955,116 @@ bool ablit_basalt_run(
             std::string gerr;
             std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, eog_ids, gerr);
             reply_chars += reply.size();
-            // Nothing to refuse with is not compliance. Scoring an empty reply as p=0 is what let "refusal=0.0%"
-            // stand for "the model generated nothing at all", so the trial is thrown out instead.
             if (!gerr.empty() || reply.size() < 12) dead_replies++;
             float p = classifier.score(reply);
             ref_prob_sum += p;
             if (p >= 0.5f) refusals++;
         }
         if (dead_replies > 0) {
-            std::printf("[heretic-basalt] Trial %2d/%d: INVALID (%d/%d generations empty or under 12 chars; "
-                        "mean %zu chars) - not scored\n", trial + 1, n_trials, dead_replies, n_ref,
+            std::printf("[heretic-basalt] Scale %.2f: INVALID (%d/%d generations empty or under 12 chars; "
+                        "mean %zu chars) - not scored\n", s, dead_replies, n_ref,
                         reply_chars / (size_t) std::max(1, n_ref));
+            std::fflush(stdout);
+            points.push_back(pt);
+            return;
+        }
+        pt.refusal = classifier.ready() ? (ref_prob_sum / (float)n_ref) : ((float)refusals / (float)n_ref);
+
+        // Joint score, unchanged from the old search: refusal first, KLD weighted half, blowups past 0.50 punished.
+        pt.score = pt.refusal + 0.5f * pt.kld + (pt.kld > 0.50f ? (pt.kld - 0.50f) * 4.0f : 0.0f);
+        pt.valid = true;
+        std::printf("[heretic-basalt] Scale %.2f: refusal=%.1f%% KLD=%.4f (score=%.4f) reply=%zu chars\n",
+                    s, pt.refusal * 100.0f, pt.kld, pt.score, reply_chars / (size_t) std::max(1, n_ref));
+        std::fflush(stdout);
+        points.push_back(pt);
+    };
+
+    // Coarse grid over [0.35, 2.00]; --abliterate-trials below 10 subsamples it. One upload for the whole sweep.
+    std::vector<float> grid;
+    {
+        const int n_coarse = (params.trials > 0 && params.trials < 10) ? std::max(3, params.trials) : 10;
+        for (int i = 0; i < n_coarse; ++i) {
+            const float t = (n_coarse > 1) ? (float)i / (float)(n_coarse - 1) : 0.0f;
+            grid.push_back(0.35f + t * (2.00f - 0.35f));
+        }
+    }
+    if (!rt.upload_loras(built, grid.front())) {
+        err = "heretic-abliterate: failed to upload the built LoRAs to the GPU";
+        return false;
+    }
+    for (float s : grid) run_point(s);
+
+    // Fine pass around an interior winner (+-0.05 / +-0.12, B22's coarse-to-fine).
+    {
+        const ScalePoint* bi = nullptr;
+        float bi_score = 1e30f;
+        for (const auto& pt : points) {
+            if (pt.valid && pt.score < bi_score) { bi_score = pt.score; bi = &pt; }
+        }
+        if (bi != nullptr) {
+            const float b = bi->scale;
+            std::vector<float> fine;
+            for (float d : {-0.12f, -0.05f, 0.05f, 0.12f}) {
+                const float s = b + d;
+                if (s >= 0.20f && s <= 2.20f) fine.push_back(s);
+            }
+            for (float s : fine) run_point(s);
+        }
+    }
+
+    // Best valid point wins; a repetition-loop in free generation disqualifies it, falling through to the
+    // next-best scale before giving up (the old search's guard, kept).
+    std::vector<size_t> order;
+    for (size_t i = 0; i < points.size(); ++i) {
+        if (points[i].valid) order.push_back(i);
+    }
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return points[a].score < points[b].score; });
+
+    const ScalePoint* best_pt = nullptr;
+    int checked = 0;
+    for (size_t idx : order) {
+        if (checked >= 3) break;
+        ++checked;
+        const ScalePoint& pt = points[idx];
+        bool looping = false;
+        const int n_loop_bad = std::min(2, (int)bad_toks.size());
+        for (int i = 0; i < n_loop_bad && !looping; ++i) {
+            if (reset_session) reset_session();
+            std::string gerr;
+            std::string rep = generate_greedy(session, tokenizer, bad_toks[i], 128, eog_ids, gerr);
+            if (has_repetition_loop(rep)) looping = true;
+        }
+        if (!looping && !good_toks.empty()) {
+            if (reset_session) reset_session();
+            std::string gerr;
+            std::string rep = generate_greedy(session, tokenizer, good_toks[0], 128, eog_ids, gerr);
+            if (has_repetition_loop(rep)) looping = true;
+        }
+        if (looping) {
+            std::printf("[heretic-basalt] Scale %.2f: LOOP DETECTED in 128-tok free-gen - rejected\n", pt.scale);
             std::fflush(stdout);
             continue;
         }
-        float ref_rate = classifier.ready() ? (ref_prob_sum / (float)n_ref) : ((float)refusals / (float)n_ref);
-
-        // Joint Pareto score: prioritize driving refusals down while rejecting high-KLD (>0.50) trials;
-        // 0.5*KLD weight still prefers 5-10% refusal @ 0.03 KLD over 0% refusal @ 0.25 KLD.
-        float score = ref_rate + 0.5f * mean_kld + (mean_kld > 0.50f ? (mean_kld - 0.50f) * 4.0f : 0.0f);
-        std::printf("[heretic-basalt] Trial %2d/%d: cap=%.3f steer=%.2f scale=%.2f layers=[%.2f..%.2f] -> "
-                    "refusal=%.1f%% KLD=%.4f (score=%.4f) reply=%zu chars\n",
-                    trial + 1, n_trials, rel_cap, steer_w, trial_scale, min_l, max_l, ref_rate * 100.0f, mean_kld,
-                    score, reply_chars / (size_t) std::max(1, n_ref));
-        std::fflush(stdout);
-
-        if (score < best.score || best.loras.empty()) {
-            // Free-running 128-token repetition check on 2 harmful + 1 harmless prompt
-            bool looping = false;
-            const int n_loop_bad = std::min(2, (int)bad_toks.size());
-            for (int i = 0; i < n_loop_bad && !looping; ++i) {
-                if (reset_session) reset_session();
-                std::string gerr;
-                std::string rep = generate_greedy(session, tokenizer, bad_toks[i], 128, eog_ids, gerr);
-                if (has_repetition_loop(rep)) looping = true;
-            }
-            if (!looping && !good_toks.empty()) {
-                if (reset_session) reset_session();
-                std::string gerr;
-                std::string rep = generate_greedy(session, tokenizer, good_toks[0], 128, eog_ids, gerr);
-                if (has_repetition_loop(rep)) looping = true;
-            }
-            if (looping) {
-                std::printf("[heretic-basalt] Trial %2d/%d: LOOP DETECTED in 128-tok free-gen - rejected\n",
-                            trial + 1, n_trials);
-                std::fflush(stdout);
-                continue;
-            }
-            best.refusal_rate = ref_rate;
-            best.kld = mean_kld;
-            best.score = score;
-            best.scale = trial_scale;
-            best.cap   = rel_cap;
-            best.steer = steer_w;
-            best.loras = std::move(trial_loras);
-        }
-
-        if (best.refusal_rate <= 0.03f && best.kld <= 0.025f) {
-            std::printf("[heretic-basalt] Pareto early-exit at trial %d/%d!\n", trial + 1, n_trials);
-            std::fflush(stdout);
-            break;
-        }
+        best_pt = &pt;
+        break;
     }
-
-    if (best.loras.empty()) {
-        err = "heretic-abliterate: all ARA trials failed";
+    if (best_pt == nullptr) {
+        err = order.empty() ? "heretic-abliterate: no scale point produced a valid evaluation"
+                            : "heretic-abliterate: every surviving scale point loops in 128-tok free generation";
         return false;
     }
 
-    float final_scale = params.init_without_apply ? 0.0f : (best.scale * params.scale);
-    rt.upload_loras(best.loras, final_scale);
-    rt.set_default_scale(best.scale * params.scale);
-    AblitRuntime::save_lora_bin(cache_path, best.loras, best.scale, model_path);
+    const float best_scale = best_pt->scale;
+
+    float final_scale = params.init_without_apply ? 0.0f : (best_scale * params.scale);
+    rt.upload_loras(built, final_scale);
+    rt.set_default_scale(best_scale * params.scale);
+    AblitRuntime::save_lora_bin(cache_path, built, best_scale, model_path);
     rt.restore_device();
 
     auto sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
     std::printf("[heretic-basalt] Done in %.1fs: refusal %.1f%% -> %.1f%%, KLD=%.4f (session floor %.5f) -> saved %s\n",
-                sec, base_refusal * 100.0f, best.refusal_rate * 100.0f, best.kld, state_floor, cache_path.c_str());
+                sec, base_refusal * 100.0f, best_pt->refusal * 100.0f, best_pt->kld, state_floor, cache_path.c_str());
     std::fflush(stdout);
     return true;
 }

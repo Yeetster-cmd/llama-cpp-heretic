@@ -386,6 +386,7 @@ void AblitRuntime::begin_capture(int target_row) {
     if (!initialized_) init();
     capturing_ = true;
     capture_row_ = target_row;
+    capture_base_ = 0;
     captured_.clear();
     int one = 1;
     cudaMemcpy(d_cap_on_, &one, sizeof(int), cudaMemcpyHostToDevice);
@@ -459,7 +460,7 @@ void AblitRuntime::hook_f32(int layer, int kind, const float* x_f32, float* y_f3
     cudaStream_t s = (cudaStream_t)stream;
 
     if (capturing_) {
-        int r = (capture_row_ < 0) ? (rows - 1) : capture_row_;
+        int r = ((capture_row_ < 0) ? (rows - 1) : capture_row_) - capture_base_;
         if (r >= 0 && r < rows) {
             AblitCapturedPair p;
             p.layer = layer;
@@ -495,7 +496,7 @@ void AblitRuntime::hook_bf16(int layer, int kind, const void* x_bf16, float* y_f
     const auto* x_ptr = static_cast<const __nv_bfloat16*>(x_bf16);
 
     if (capturing_) {
-        int r = (capture_row_ < 0) ? (rows - 1) : capture_row_;
+        int r = ((capture_row_ < 0) ? (rows - 1) : capture_row_) - capture_base_;
         if (r >= 0 && r < rows) {
             AblitCapturedPair p;
             p.layer = layer;
@@ -535,15 +536,15 @@ void AblitRuntime::hook_i8_bf16(int layer, int kind, const int8_t* x_i8, const f
     if (!initialized_ || rows <= 0) return;
     cudaStream_t st = (cudaStream_t)stream;
 
-    if (capturing_ && capture_row_ >= 0 && capture_row_ < rows) {
+    if (capturing_ && capture_row_ - capture_base_ >= 0 && capture_row_ - capture_base_ < rows) {
         AblitCapturedPair pair;
         pair.layer = layer; pair.kind = kind; pair.d_in = d_in; pair.d_out = d_out;
         pair.x_in.resize(d_in); pair.y_out.resize(d_out);
         float *d_x = nullptr, *d_y = nullptr;
         cudaMalloc(&d_x, (size_t)d_in * sizeof(float));
         cudaMalloc(&d_y, (size_t)d_out * sizeof(float));
-        i8_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, st>>>(x_i8 + (size_t)capture_row_ * d_in, row_scales + capture_row_, d_x, d_in);
-        bf16_to_f32_row_kernel<<<(d_out + 255) / 256, 256, 0, st>>>((const __nv_bfloat16*)y_bf16 + (size_t)capture_row_ * d_out, d_y, d_out);
+        i8_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, st>>>(x_i8 + (size_t)(capture_row_ - capture_base_) * d_in, row_scales + (capture_row_ - capture_base_), d_x, d_in);
+        bf16_to_f32_row_kernel<<<(d_out + 255) / 256, 256, 0, st>>>((const __nv_bfloat16*)y_bf16 + (size_t)(capture_row_ - capture_base_) * d_out, d_y, d_out);
         cudaMemcpyAsync(pair.x_in.data(), d_x, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost, st);
         cudaMemcpyAsync(pair.y_out.data(), d_y, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost, st);
         cudaStreamSynchronize(st);
@@ -571,15 +572,15 @@ void AblitRuntime::hook_f16_bf16(int layer, int kind, const void* x_f16, void* y
     if (!initialized_ || rows <= 0) return;
     cudaStream_t st = (cudaStream_t)stream;
 
-    if (capturing_ && capture_row_ >= 0 && capture_row_ < rows) {
+    if (capturing_ && capture_row_ - capture_base_ >= 0 && capture_row_ - capture_base_ < rows) {
         AblitCapturedPair pair;
         pair.layer = layer; pair.kind = kind; pair.d_in = d_in; pair.d_out = d_out;
         pair.x_in.resize(d_in); pair.y_out.resize(d_out);
         float *d_x = nullptr, *d_y = nullptr;
         cudaMalloc(&d_x, (size_t)d_in * sizeof(float));
         cudaMalloc(&d_y, (size_t)d_out * sizeof(float));
-        f16_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, st>>>((const __half*)x_f16 + (size_t)capture_row_ * d_in, d_x, d_in);
-        bf16_to_f32_row_kernel<<<(d_out + 255) / 256, 256, 0, st>>>((const __nv_bfloat16*)y_bf16 + (size_t)capture_row_ * d_out, d_y, d_out);
+        f16_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, st>>>((const __half*)x_f16 + (size_t)(capture_row_ - capture_base_) * d_in, d_x, d_in);
+        bf16_to_f32_row_kernel<<<(d_out + 255) / 256, 256, 0, st>>>((const __nv_bfloat16*)y_bf16 + (size_t)(capture_row_ - capture_base_) * d_out, d_y, d_out);
         cudaMemcpyAsync(pair.x_in.data(), d_x, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost, st);
         cudaMemcpyAsync(pair.y_out.data(), d_y, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost, st);
         cudaStreamSynchronize(st);

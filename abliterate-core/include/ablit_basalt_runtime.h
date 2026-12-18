@@ -72,6 +72,9 @@ public:
     // Capture mode for ARA calibration
     void begin_capture(int target_row);
     void end_capture();
+    // The model path slices prompts into windows (mistral5: kRows=16 rows per forward()) whose hooks see window-local
+    // row indices while the engine's capture target is a global one. Each slice re-bases; 0 = global (default).
+    void set_capture_base(int base) { capture_base_ = base; }
     bool is_capturing() const { return capturing_; }
     const std::vector<AblitCapturedPair>& captured() const { return captured_; }
 
@@ -149,6 +152,7 @@ private:
     // Capture state
     bool capturing_ = false;
     int capture_row_ = -1;
+    int capture_base_ = 0;   // subtracted from capture_row_ so window-local hook rows can hold a global target
     std::vector<AblitCapturedPair> captured_;
 };
 

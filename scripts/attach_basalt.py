@@ -71,7 +71,7 @@ def patch_file(path: Path, ops: list, detach: bool, check: bool) -> bool:
         return False
     orig = path.read_text(encoding="utf-8")
     ext = path.suffix
-    if ext == ".py":
+    if ext in (".py", ".toml"):            # both comment with '#'
         b, e = PY_BEGIN, PY_END
     elif path.name == "CMakeLists.txt" or ext == ".cmake":
         b, e = CM_BEGIN, CM_END
@@ -118,16 +118,53 @@ def main() -> int:
          "include(cmake/target_arch.cmake)",
          "include_directories(${CMAKE_SOURCE_DIR}/abliterate-core/include)\nadd_subdirectory(abliterate-core)"),
         ("after",
-         "target_link_libraries(basalt PRIVATE models serve_shared engine_session ${_gpu_runtime_target})",
-         "if(TARGET models)\n  target_link_libraries(models PUBLIC heretic-abliterate)\nendif()\n"
-         "if(TARGET serve_shared)\n  target_link_libraries(serve_shared PUBLIC heretic-abliterate)\nendif()\n"
-         "if(TARGET engine_session)\n  target_link_libraries(engine_session PUBLIC heretic-abliterate)\nendif()\n"
-        "if(TARGET model_gemma4)\n  target_link_libraries(model_gemma4 PUBLIC heretic-abliterate)\nendif()\n"
-        "if(TARGET model_qwen4exp)\n  target_link_libraries(model_qwen4exp PUBLIC heretic-abliterate)\nendif()\n"
-        "if(TARGET model_nemochonk)\n  target_link_libraries(model_nemochonk PUBLIC heretic-abliterate)\nendif()\n"
-        "target_link_libraries(basalt PRIVATE heretic-abliterate)\n"
-        "target_link_libraries(basalt PRIVATE core)\n"
-        "if(UNIX)\n  target_link_options(basalt PRIVATE LINKER:--start-group)\nendif()"),
+         "include(${CMAKE_CURRENT_LIST_DIR}/cmake/programs.cmake)",
+         "# the targets whose sources call the ablit hooks link the library; PUBLIC so CMake\n"
+         "# orders heretic-abliterate after them on every final link line\n"
+         "if(TARGET heretic-abliterate)\n"
+         "  foreach(_ablit_t serve_shared model_gemma4 model_qwen4exp model_nemochonk model_mistral5 basalt)\n"
+         "    if(TARGET ${_ablit_t})\n"
+         "      target_link_libraries(${_ablit_t} PUBLIC heretic-abliterate)\n"
+         "    endif()\n"
+         "  endforeach()\n"
+         "endif()"),
+    ], args.detach, args.check)
+
+    # 1b. data/flags.toml - gen.py writes the engine's parser rows and help, the server's argparse and the config
+    # JSON schema from it; without these rows `--abliterate` is an unknown flag to both programs
+    ok &= patch_file(root / "data/flags.toml", [
+        ("after",
+         'eos-ids.doc = {binary = "engine", default = "the pack\'s", text = "The end-of-turn tokens."}',
+        # no `.doc` cells: gen.py's docs pass then demands a reference-table row per flag on
+        # docs/configuration; `help` alone feeds --help, argparse and the schema's description
+        'abliterate.flag = {value = "on|off", type = "custom"}\n'
+        'abliterate.help = "Heretic ARA runtime abliteration: on activates the adapter at start, off loads it at scale 0 for live toggling"\n'
+        'abliterate-trials.flag = {value = "N", type = "i64", min = 1, default = 50}\n'
+        'abliterate-trials.help = "coarse scale-sweep points for the one-shot ARA build+sweep (grid of {default}; fewer subsamples it)"\n'
+        'abliterate-device.flag = {value = "gpu|cpu", type = "custom"}\n'
+        'abliterate-device.help = "ARA optimizer backend: gpu (CUDA/cuBLAS) or cpu"\n'
+        'abliterate-lora.flag = {value = "PATH", type = "custom"}\n'
+        'abliterate-lora.help = "explicit .lora.bin cache path (default abliterated-loras/<model>/ara.<hash>.lora.bin)"\n'
+        'abliterate-scale.flag = {value = "FLOAT", type = "f64", default = 1.0}\n'
+        'abliterate-scale.help = "runtime LoRA multiplier (default {default})"\n'
+        'abliterate-prompts.flag = {value = "N", type = "i64", min = 1, default = 32}\n'
+        'abliterate-prompts.help = "contrasting harmless/harmful prompt pairs for calibration (default {default})"\n'
+        'abliterate-rank.flag = {value = "N", type = "i64", min = 1, default = 4}\n'
+        'abliterate-rank.help = "maximum ARA LoRA rank (default {default})"'),
+        ("before",
+         "[bench]",
+        'abliterate.flag = {value = "on|off", choices = ["on", "off"]}\n'
+        'abliterate.help = "Heretic ARA runtime abliteration: on or off (forwarded to the engine as `--abliterate`)"\n'
+        'abliterate-trials.flag = {value = "N", type = "int"}\n'
+        'abliterate-trials.help = "scale-sweep points forwarded to the engine as `--abliterate-trials`"\n'
+        'abliterate-device.help = "ARA optimizer device forwarded to the engine: gpu or cpu (`--abliterate-device`)"\n'
+        'abliterate-lora.help = "explicit ARA .lora.bin cache path forwarded to the engine (`--abliterate-lora`)"\n'
+        'abliterate-scale.flag = {value = "FLOAT", type = "float"}\n'
+        'abliterate-scale.help = "runtime ARA LoRA scale forwarded to the engine (`--abliterate-scale`)"\n'
+        'abliterate-prompts.flag = {value = "N", type = "int"}\n'
+        'abliterate-prompts.help = "calibration prompt pairs forwarded to the engine (`--abliterate-prompts`)"\n'
+        'abliterate-rank.flag = {value = "N", type = "int"}\n'
+        'abliterate-rank.help = "ARA LoRA rank forwarded to the engine (`--abliterate-rank`)"'),
     ], args.detach, args.check)
 
     # 2. include/basalt/program/options.hpp
@@ -146,25 +183,26 @@ def main() -> int:
          '#include "arguments.hpp"',
          '#include "ablit_basalt_runtime.h"'),
         ("after",
-         'else if (a == "--stop-eos") o.stop_eos = true;',
-         '        else if (a == "--abliterate" || a == "--abliteration") {\n'
-         '            const std::string v = next(a.c_str());\n'
-         '            o.abliteration.enabled = true;\n'
-         '            o.abliteration.init_without_apply = (v == "off" || v == "0" || v == "false");\n'
-         '            heretic::AblitRuntime::instance().set_requested(true);\n'
-         '        }\n'
-         '        else if (a == "--abliterate-trials") o.abliteration.trials = std::atoi(next("--abliterate-trials"));\n'
-         '        else if (a == "--abliterate-device") o.abliteration.device = next("--abliterate-device");\n'
-         '        else if (a == "--abliterate-lora") o.abliteration.file = next("--abliterate-lora");\n'
-         '        else if (a == "--abliterate-scale") o.abliteration.scale = (float) std::atof(next("--abliterate-scale"));\n'
-         '        else if (a == "--abliterate-prompts") o.abliteration.max_prompts = std::atoi(next("--abliterate-prompts"));\n'
-         '        else if (a == "--abliterate-rank") o.abliteration.lora_rank = std::atoi(next("--abliterate-rank"));'),
+         "    case Flag::serve: o.serve = true; break;",
+         '    case Flag::abliterate: {\n'
+         '        const std::string value = args.next(row.name);\n'
+         '        o.abliteration.enabled = true;\n'
+         '        o.abliteration.init_without_apply = (value == "off" || value == "0" || value == "false");\n'
+         '        heretic::AblitRuntime::instance().set_requested(true);\n'
+         '        break;\n'
+         '    }\n'
+         '    case Flag::abliterate_trials: o.abliteration.trials = (int) v.number; break;\n'
+         '    case Flag::abliterate_device: o.abliteration.device = args.next(row.name); break;\n'
+         '    case Flag::abliterate_lora: o.abliteration.file = args.next(row.name); break;\n'
+         '    case Flag::abliterate_scale: o.abliteration.scale = (float) v.real; break;\n'
+         '    case Flag::abliterate_prompts: o.abliteration.max_prompts = (int) v.number; break;\n'
+         '    case Flag::abliterate_rank: o.abliteration.lora_rank = (int) v.number; break;'),
     ], args.detach, args.check)
 
-    # 4. src/models/gemma4/session.cpp (decode hooks + CUDA graph invalidation on LoRA generation change)
-    ok &= patch_file(root / "src/models/gemma4/session.cpp", [
+    # 4. src/models/gemma4/session_forward.cpp + session_internal.hpp (decode hooks + CUDA graph invalidation on LoRA generation change)
+    ok &= patch_file(root / "src/models/gemma4/session_forward.cpp", [
         ("after",
-         '#include "models/gemma4/model.hpp"',
+         '#include "models/gemma4/session_internal.hpp"',
          '#include "ablit_basalt_runtime.h"'),
         ("after",
          "product(w.o, x.tmp, E, rows);",
@@ -173,16 +211,19 @@ def main() -> int:
          "product(w.down, x.mlp, E, rows);",
          "            heretic::ablit_hook_bf16(l, heretic::ABLIT_MOD_FFN_DOWN, x.act, x.mlp, rows, (int)w.down.K, E, stream_);"),
         ("after",
-         "    bool launch_window(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err) {",
-         "        if (const uint64_t g = heretic::AblitRuntime::instance().generation(); g != ablit_gen_) {\n"
-         "            cudaStreamSynchronize(stream_);\n"
-         "            graphs_.clear();\n"
-         "            direct_.clear();\n"
-         "            ablit_gen_ = g;\n"
-         "        }"),
+         "bool Session::launch_window(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err) {",
+         "    if (const uint64_t g = heretic::AblitRuntime::instance().generation(); g != ablit_gen_) {\n"
+         "        cudaStreamSynchronize(stream_);\n"
+         "        graphs_.clear();\n"
+         "        direct_.clear();\n"
+         "        ablit_gen_ = g;\n"
+         "    }"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/gemma4/session_internal.hpp", [
         ("after",
-         "    std::map<uint64_t, core::CapturedGraph> graphs_;   // by window shape: full layers' bound, head rows, rows",
-         "    uint64_t ablit_gen_ = 0;"),
+         "    std::set<uint64_t> direct_;                        // the shapes whose first window has run",
+         "    uint64_t ablit_gen_ = 0;                            // captured graphs dropped when the ARA LoRA set changes"),
     ], args.detach, args.check)
 
     # 5. src/models/gemma4/prompt.cpp (prefill hooks)
@@ -296,20 +337,20 @@ def main() -> int:
     # 8. src/program/serve/session_engine.cpp (run ARA calibration on startup before READY)
     ok &= patch_file(root / "src/program/serve/session_engine.cpp", [
         ("after",
-         '#include "session_engine.hpp"',
+         '#include "session_runtime.hpp"',
          '#include "ablit_basalt_engine.h"\n#include "ablit_basalt_runtime.h"'),
         ("before",
          'std::printf("READY %lld stop\\n", (long long) o.max_context);',
-         '        if (o.abliteration.enabled) {\n'
-         '            std::string ab_err;\n'
-         '            if (!heretic::ablit_basalt_run(o.abliteration, o.model, model_.desc(), *sessions_[0], text_tokenizer, ab_err)) {\n'
-         '                basalt::log::warn("heretic-basalt", "abliteration failed: %s", ab_err.c_str());\n'
-         '            } else {\n'
-         '                std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'
-         '                std::printf("INFO abliterate_scale=%.4f\\n", heretic::AblitRuntime::instance().get_scale());\n'
-         '                std::printf("INFO abliterate_default_scale=%.4f\\n", heretic::AblitRuntime::instance().get_default_scale());\n'
-         '            }\n'
-         '        }'),
+         '    if (o.abliteration.enabled) {\n'
+         '        std::string ab_err;\n'
+         '        if (!heretic::ablit_basalt_run(o.abliteration, o.model, model_.desc(), *sessions_[0], text_tokenizer, ab_err)) {\n'
+         '            basalt::log::warn("heretic-basalt", "abliteration failed: %s", ab_err.c_str());\n'
+         '        } else {\n'
+         '            std::printf("INFO abliterate_lora=%s\\n", heretic::AblitRuntime::instance().lora_path().c_str());\n'
+         '            std::printf("INFO abliterate_scale=%.4f\\n", heretic::AblitRuntime::instance().get_scale());\n'
+         '            std::printf("INFO abliterate_default_scale=%.4f\\n", heretic::AblitRuntime::instance().get_default_scale());\n'
+         '        }\n'
+         '    }'),
     ], args.detach, args.check)
 
     # 9. serve/handler.py (/props + GET/POST /abliterate + per-request abliteration toggle)
@@ -359,6 +400,10 @@ def main() -> int:
          '                            _ab_proc.stdin.write(f"ABLITERATE {_ab_sc:.4f}\\n")\n'
          '                            _ab_proc.stdin.flush()\n'
          '                            _ab_info["abliterate_scale"] = f"{_ab_sc:.4f}"'),
+    ], args.detach, args.check)
+
+    # 9b. serve/handler_pages.py (_props moved out of handler.py; it reports the abliteration adapter)
+    ok &= patch_file(root / "serve/handler_pages.py", [
         ("before",
          '            self._json(200, props)',
          '            ab_lora = getattr(svc.engine, "info", {}).get("abliterate_lora")\n'
@@ -377,14 +422,15 @@ def main() -> int:
          '#include "common.hpp"',
          '#include "ablit_basalt_runtime.h"'),
         ("after",
-         'bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0, std::string& err) {',
+         'bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0,\n'
+         '                             std::string& err, int64_t first_needed) {',
          '    if (heretic::AblitRuntime::instance().is_capturing()) return true;'),
     ], args.detach, args.check)
 
-    # 10. serve/config.py (CLI + basalt_config.json passthrough for --abliterate*)
+    # 10. serve/config.py (forward --abliterate* into the engine words; build_parser is generated from data/flags.toml)
     ok &= patch_file(root / "serve/config.py", [
-        ("after",
-         '    if not a.kv_pool:   # every slot\'s KV its own, fixed at start at the whole --max-context\n        (cli_words if a_cli.kv_pool is False else file_words).extend(["--kv-pool", "off"])',
+        ("before",
+         '    return a, file_argv + cli, file_words, cli_words',
          '    if getattr(a, "abliterate", None):\n'
          '        (cli_words if getattr(a_cli, "abliterate", None) else file_words).extend(["--abliterate", str(a.abliterate)])\n'
          '    for _k, _flag in (("abliterate_trials", "--abliterate-trials"), ("abliterate_device", "--abliterate-device"),\n'
@@ -393,25 +439,20 @@ def main() -> int:
          '        _v = getattr(a, _k, None)\n'
          '        if _v is not None:\n'
          '            (cli_words if getattr(a_cli, _k, None) is not None else file_words).extend([_flag, str(_v)])'),
-        ("before",
-         '    ap.add_argument("--kv-pool", action=argparse.BooleanOptionalAction, default=True,',
-         '    ap.add_argument("--abliterate", "--abliteration", dest="abliterate", default=None, help="Heretic ARA abliteration: on or off")\n'
-         '    ap.add_argument("--abliterate-trials", type=int, default=None, help="ARA Pareto search trials (default 50)")\n'
-         '    ap.add_argument("--abliterate-device", default=None, help="ARA optimizer device: gpu or cpu")\n'
-         '    ap.add_argument("--abliterate-lora", default=None, help="Explicit ARA .lora.bin cache path")\n'
-         '    ap.add_argument("--abliterate-scale", type=float, default=None, help="Runtime ARA LoRA scale")\n'
-         '    ap.add_argument("--abliterate-prompts", type=int, default=None, help="Calibration prompt pairs (default 32)")\n'
-         '    ap.add_argument("--abliterate-rank", type=int, default=None, help="ARA LoRA rank (default 16)")'),
     ], args.detach, args.check)
 
-    # 11. serve/engine/process.py (echo [heretic-basalt] progress lines to stderr + raise READY timeout for cold ARA)
+    # 11. serve/engine/process.py (raise READY timeout for cold ARA) + process_lines.py (echo [heretic-basalt] lines to stderr)
     ok &= patch_file(root / "serve/engine/process.py", [
         ("after",
          'ENGINE_READY_S = 900.0',
          'ENGINE_READY_S = 3600.0'),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "serve/engine/process_lines.py", [
         ("after",
-         'def log_unparsed(line: str, log) -> None:',
-         '    if "[heretic-basalt]" in line:\n'
+         'def log_unparsed(line: str, log) -> None:\n'
+         '    """Write an engine stdout line the server does not parse to the engine log, as it came."""',
+         '    if "[heretic-basalt]" in line:                       # ARA calibration progress reaches the console before READY\n'
          '        import sys as _sys\n'
          '        _sys.stderr.write(line.rstrip() + "\\n")\n'
          '        _sys.stderr.flush()'),
@@ -479,6 +520,71 @@ def main() -> int:
              '                    heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, d_ffn_h_, d_upd2_, W, g.n_ff_exp, D, stream_);\n'
              '                }'),
         ], args.detach, args.check)
+
+
+    # 14. src/models/mistral5/ (attention-output hooks on the GDP and SDSA layers; session_forward.cpp + internals)
+    # Every mistral5 projection ends in Session::mx8/bf16 with FP32 x/y buffers, so both attention paths hang off one
+    # call site each - prefill and decode alike. Prefill slices prompts into kRows=16-row windows whose hooks see
+    # window-local row indices while the engine's capture target is global: every window re-bases the runtime via
+    # set_capture_base, and during capture the graph cache is bypassed (replayed graphs never run host code). The
+    # prompt-path MLP (dense block, shared expert) keeps its post-relu2
+    # rows in MXFP8 planes ("never to FP32 rows"), so FFN_DOWN has no hookable buffer there: mistral5 abliterations are
+    # attn_output-only, the same effect class as --abliterate-attn-only on the other models. body() sets ablit_l_ (the
+    # block index) per launch; the MTP drafter reuses Session::sdsa outside body(), so it clears ablit_l_ to -1 on its
+    # two entry paths and no hook fires there with a stale layer id.
+    if (root / "src/models/mistral5/session_forward.cpp").exists():
+        ok &= patch_file(root / "src/models/mistral5/session_forward.cpp", [
+            ("after",
+             '#include "models/mistral5/session_internal.hpp"',
+             '#include "ablit_basalt_runtime.h"'),
+            ("after",
+             '        const BlockWeights& b = blocks[bi];',
+             '        ablit_l_ = (int) bi;   // the hooks inside gdp()/sdsa() read this block index (-1 outside body())'),
+            ("after",
+             '    mx8(w, b.gdp.out, w.gn, rows, w.upd, prompt_rows(rows));',
+             '    if (ablit_l_ >= 0) heretic::ablit_hook_f32(ablit_l_, heretic::ABLIT_MOD_ATTN_O, w.gn, w.upd, rows,\n'
+             '                                            (int) b.gdp.out.K, (int) b.gdp.out.rows, stream_);'),
+            ("after",
+             '    mx8(w, s.out, w.att, rows, out);',
+             '    if (ablit_l_ >= 0) heretic::ablit_hook_f32(ablit_l_, heretic::ABLIT_MOD_ATTN_O, w.att, out, rows,\n'
+             '                                            (int) s.out.K, (int) s.out.rows, stream_);'),
+            ("after",
+             '    stage(w_, tokens, rows, pos0);',
+             '    heretic::AblitRuntime::instance().set_capture_base((int)pos0);   // window-local hook rows vs. the global capture target'),
+            ("after",
+             '            auto it = graphs_.find(key);',
+             '            if (heretic::AblitRuntime::instance().is_capturing()) nocapture_.insert(key);   // heretic: replayed or freshly captured graphs never run the host hooks; calibration shapes stay direct'),
+        ], args.detach, args.check)
+
+        ok &= patch_file(root / "src/models/mistral5/session_prompt.cpp", [
+            ("after",
+             '#include "models/mistral5/prompt.hpp"',
+             '#include "ablit_basalt_runtime.h"'),
+            ("before",
+             '        body(w, rows, 0, keys_of(pos0 + rows - 1), false);',
+             '        heretic::AblitRuntime::instance().set_capture_base((int)pos0);   // chunk rows are window-local; the capture target is global'),
+        ], args.detach, args.check)
+
+        ok &= patch_file(root / "src/models/mistral5/session_internal.hpp", [
+            ("after",
+             '    void mx8(Work& w, const Mx8& m, const float* x, int rows, float* y, bool quantize = true);',
+             '    int ablit_l_ = -1;                              // the block index body() is launching; hooks read it'),
+        ], args.detach, args.check)
+
+        ok &= patch_file(root / "src/models/mistral5/session_mtp.cpp", [
+            ("after",
+             '        bk::rms_norm_rows(b.dr.x, mt.attn_norm, rows, E, eps, w.xa, stream_);',
+             "        ablit_l_ = -1;   // the drafter's forward is not a hooked block: no stale layer id"),
+            ("after",
+             '        bk::rms_norm_rows(ds_.x, mt.attn_norm, 1, E, eps, w.xa, stream_);',
+             '        ablit_l_ = -1;   // single-row draft likewise'),
+        ], args.detach, args.check)
+
+    # data/flags.toml changed: regenerate every file gen.py writes from it (engine rows, help, server parser, schema, docs)
+    gen = root / "tools" / "flags" / "gen.py"
+    if gen.exists() and not args.check:
+        import subprocess
+        ok &= subprocess.run([sys.executable or "python3", str(gen)], cwd=root).returncode == 0
 
     return 0 if ok else 1
 

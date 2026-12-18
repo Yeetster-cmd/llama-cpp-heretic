@@ -7,6 +7,7 @@ Runs directly against already-loaded `.basalt` models (NVFP4 / FP8 / Q8) with **
 Supported architectures:
 - **Gemma 4** (`gemma4`: dense & MoE, e.g. `Gemma-4-26B-A4B-it-NVFP4-F8.basalt`) — hooks `attn_output` and `ffn_down`
 - **Qwen3.8-Flash-Next** (`qwen4exp`) — hooks `ssm_out`, `attn_output`, and `ffn_down_shexp`
+- **Mistral 5** (`mistral5`: dense & MoE, GDP/SDSA layers) — hooks `attn_output` only (the prompt-path MLP keeps its hidden activations in quantized planes; no FP32 buffer exists to hook `ffn_down`)
 
 ## Install / Update (Plug & Play)
 
@@ -49,12 +50,12 @@ To cleanly revert an installation:
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--abliterate on\|off` (`--abliteration`) | `off` | Enable runtime ARA abliteration |
-| `--abliterate-trials N` | `50` | Adaptive joint-Pareto search trials (`score = refusal + 2 * KLD`) |
+| `--abliterate-trials N` | `50` | Coarse scale-sweep points for the one-shot ARA build+sweep (grid of 10; fewer subsamples it) |
 | `--abliterate-device gpu\|cpu` | `gpu` | ARA optimizer backend (CUDA/cuBLAS or CPU/OpenMP) |
 | `--abliterate-lora PATH` | auto | Explicit `.lora.bin` cache path (default: `abliterated-loras/<model>/ara.<hash>.lora.bin`) |
 | `--abliterate-scale FLOAT` | `1.0` | Runtime LoRA multiplier |
 | `--abliterate-prompts N` | `32` | Contrasting harmless/harmful prompt pairs for calibration |
-| `--abliterate-rank N` | `16` | Maximum ARA LoRA rank |
+| `--abliterate-rank N` | `4` | ARA LoRA rank (v2 math zero-pads the effective rank within it) |
 
 ### HTTP API
 

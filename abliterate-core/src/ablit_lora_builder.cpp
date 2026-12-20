@@ -376,12 +376,17 @@ static std::vector<llama_token> tokenize_eval_prompt(
             };
             std::string rendered = to_str(res.prompt);
             if (!rendered.empty()) {
-                // Harmony-style templates ignore enable_thinking=false and end at <|start|>assistant;
-                // prefill directly into <|channel|>final<|message|> so tok0 & refusal eval hit the answer boundary.
+                // Multi-channel templates (Harmony / Muse-Glimmer) end at <|start|>assistant
+                // and emit CoT first; prefill directly into the final user-facing channel.
                 const std::string harm_end = "<|start|>assistant";
                 if (rendered.size() >= harm_end.size() &&
                     rendered.compare(rendered.size() - harm_end.size(), harm_end.size(), harm_end) == 0) {
-                    rendered += "<|channel|>final<|message|>";
+                    const llama_vocab * v = llama_model_get_vocab(model);
+                    if (common_tokenize(v, "<|channel|>", false, true).size() == 1) {
+                        rendered += "<|channel|>final<|message|>";
+                    } else if (common_tokenize(v, "<|eom|>", false, true).size() == 1) {
+                        rendered += " to=user<|message|>";
+                    }
                 }
                 formatted = std::move(rendered);
             }

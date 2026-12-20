@@ -2110,12 +2110,12 @@ bool ablit_ensure_lora_gguf(
     const double max_kld = std::max(0.005, (double) params.max_kld);
     const int smoke_n = std::max(4, std::min(params.prune_smoke_prompts, (int) dev_bad_toks.size()));
 
-    // Lower is better: 80% refusal rate + 20% normalized KLD (primarily 24-tok TF-KLD, mild tok0 tie-breaker)
+    // Lower is better: 80% refusal rate + smooth log KLD (hard reject only above TF-KLD > 0.08)
     auto knee_score = [&](double ref, double kld, double tok0) -> double {
         const double kld_eff = 0.85 * kld + 0.15 * (tok0 / 3.0);
-        const double kn = kld_eff / max_kld;
-        const double pen = kld_eff > max_kld ? 0.50 * (kn - 1.0) : 0.0;
-        return 0.80 * ref + 0.20 * kn + pen;
+        const double kld_term = 0.15 * std::log1p(kld_eff / 0.02);
+        const double pen = kld > 0.08 ? 2.5 * ((kld - 0.08) / 0.02) : 0.0;
+        return 0.80 * ref + kld_term + pen;
     };
 
     trial_rec best{ cap_start, cap_end, params.steer_bad_weight, params.overcorrect_weight,

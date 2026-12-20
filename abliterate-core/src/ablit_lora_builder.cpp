@@ -2306,11 +2306,13 @@ bool ablit_ensure_lora_gguf(
 
         // Universal Stage-3A Auto-AttnOnly probe (dense models): if dropping FFN_down + rescaling
         // attention gets a strictly better knee_score, automatically switch to attn-only!
-        if (!final_pairs.empty() && !has_moe_exps) {
+        bool has_3d_pair = false;
+        for (const auto & p : final_pairs) if (p.n_expert > 1) { has_3d_pair = true; break; }
+        if (!final_pairs.empty() && !has_3d_pair) {
             std::vector<lora_pair_buf> attn_only;
             bool has_ffn_pair = false;
             for (const auto & p : final_pairs) {
-                if (p.base_name.find(".ffn_") != std::string::npos) {
+                if (p.name_a.find(".ffn_") != std::string::npos) {
                     has_ffn_pair = true;
                 } else {
                     attn_only.push_back(p);

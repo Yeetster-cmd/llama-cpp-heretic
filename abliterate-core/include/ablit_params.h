@@ -18,7 +18,7 @@ struct common_abliteration_params {
     int         layer_start        = -1;    // -1 = auto (searched in multi-trial mode, 25% in 1-trial)
     int         layer_end          = -1;    // -1 = auto (searched in multi-trial mode, 90% in 1-trial)
 
-    int         trials             = 50;    // Number of adaptive Pareto search trials (1 = single-pass)
+    int         trials             = 1;     // 1 = fast 1-LoRA + scale-sweep (default); >1 = multi-trial Pareto search
     std::string device             = "gpu"; // "gpu" (CUDA/cuBLAS when available) or "cpu"
 
     float       preserve_good_weight = 1.0f;

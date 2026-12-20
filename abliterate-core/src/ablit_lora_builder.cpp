@@ -1804,8 +1804,11 @@ bool ablit_ensure_lora_gguf(
         return true;
     };
 
-    LOG_INF("%s: [Phase 1/5] Capturing activations for %zu calibration prompt pairs across layers %d..%d...\n",
-            __func__, std::min({fit_good.size(), fit_bad.size(), (size_t) std::max(1, params.max_prompts)}), cap_start, cap_end);
+    LOG_INF("%s: [Phase 1/5] Capturing activations for %zu harmless / %zu harmful fit prompts across layers %d..%d...\n",
+            __func__,
+            std::min(fit_good.size(), (size_t) std::max(300, params.max_prompts)),
+            std::min(fit_bad.size(),  (size_t) std::max(300, params.max_prompts)),
+            cap_start, cap_end);
     ablit_ara_activations acts;
     if (!ablit_collect_ara_activations(model, params, fit_good, fit_bad, cap_start, cap_end, acts, nullptr)) {
         out_error = "failed to capture ARA module activations from model";
@@ -2037,8 +2040,8 @@ bool ablit_ensure_lora_gguf(
 
     const int eval_chunk = 8;
     llama_context_params ecparams = llama_context_default_params();
-    ecparams.n_ctx     = 2048;
-    ecparams.n_batch   = 1024;
+    ecparams.n_ctx     = 4096;
+    ecparams.n_batch   = 4096;
     ecparams.n_ubatch  = 512;
     ecparams.n_seq_max = eval_chunk;
     ecparams.type_k    = GGML_TYPE_Q8_0;
@@ -2069,8 +2072,9 @@ bool ablit_ensure_lora_gguf(
     }
     const double base_refusal = eval_refusal_rate_batched(
         eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk);
-    LOG_INF("%s: [Phase 3/5] Baseline dev refusal = %.1f%% (%zu prompts). Starting [Phase 4/5] %d-trial Pareto search (score = 0.60*refusal + 0.40*kld_norm, early-exit KLD <= 0.006)...\n",
-            __func__, base_refusal * 100.0, dev_bad_toks.size(), n_trials);
+    LOG_INF("%s: [Phase 3/5] Baseline dev refusal = %.1f%% (%zu prompts). Starting [Phase 4/5] %s (score = 0.80*refusal + 0.20*kld_norm)...\n",
+            __func__, base_refusal * 100.0, dev_bad_toks.size(),
+            n_trials == 1 ? "1-LoRA scale sweep" : "multi-trial Pareto search");
 
     struct trial_rec {
         int l_start, l_end;

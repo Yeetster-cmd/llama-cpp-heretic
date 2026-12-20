@@ -376,7 +376,7 @@ static std::vector<llama_token> tokenize_prompt_with_template(
                     if (common_tokenize(v, "<|channel|>", false, true).size() == 1) {
                         rendered += "<|channel|>final<|message|>";
                     } else if (common_tokenize(v, "<|eom|>", false, true).size() == 1) {
-                        rendered += " to=user<|message|>";
+                        rendered += " to=self<|message|><|eom|><|start|>assistant to=user<|message|>";
                     }
                 }
                 formatted = std::move(rendered);

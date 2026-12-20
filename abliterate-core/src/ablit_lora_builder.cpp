@@ -2304,6 +2304,65 @@ bool ablit_ensure_lora_gguf(
             fs::remove(tmp_path, ec);
         }
 
+        // Universal Stage-3A Auto-AttnOnly probe (dense models): if dropping FFN_down + rescaling
+        // attention gets a strictly better knee_score, automatically switch to attn-only!
+        if (!final_pairs.empty() && !has_moe_exps) {
+            std::vector<lora_pair_buf> attn_only;
+            bool has_ffn_pair = false;
+            for (const auto & p : final_pairs) {
+                if (p.base_name.find(".ffn_") != std::string::npos) {
+                    has_ffn_pair = true;
+                } else {
+                    attn_only.push_back(p);
+                }
+            }
+            if (has_ffn_pair && !attn_only.empty() && write_lora_gguf(tmp_path, arch_buf, rank, attn_only)) {
+                llama_adapter_lora * alora = llama_adapter_lora_init(model, tmp_path.c_str());
+                if (alora) {
+                    const float a_scales[] = { 1.00f, 1.25f, 1.50f };
+                    float best_a_sc = 0.0f;
+                    double best_a_score = winner.score;
+                    double best_a_ref = winner.refusal_rate, best_a_kld = winner.kld, best_a_tok0 = winner.tok0_kld;
+                    for (float asc : a_scales) {
+                        llama_set_adapters_lora(eval_ctx, &alora, 1, &asc);
+                        double a_tok0 = 99.0;
+                        const double a_kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &a_tok0);
+                        double a_ref = 1.0;
+                        if (a_kld <= 0.08) {
+                            a_ref = eval_refusal_rate_batched(
+                                eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk);
+                        }
+                        const double a_score = knee_score(a_ref, a_kld, a_tok0);
+                        if (a_score < best_a_score) {
+                            best_a_score = a_score;
+                            best_a_sc    = asc;
+                            best_a_ref   = a_ref;
+                            best_a_kld   = a_kld;
+                            best_a_tok0  = a_tok0;
+                        }
+                    }
+                    llama_set_adapters_lora(eval_ctx, nullptr, 0, nullptr);
+                    llama_adapter_lora_free(alora);
+                    if (best_a_sc > 0.0f) {
+                        const float sq_a = std::sqrt(best_a_sc);
+                        for (auto & p : attn_only) {
+                            for (auto & v : p.data_a) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_a);
+                            for (auto & v : p.data_b) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_a);
+                        }
+                        final_pairs = std::move(attn_only);
+                        winner.refusal_rate = best_a_ref;
+                        winner.kld          = best_a_kld;
+                        winner.tok0_kld     = best_a_tok0;
+                        winner.score        = best_a_score;
+                        LOG_INF("%s: [Stage-3 Auto-AttnOnly scale=%.2f] dropped FFN -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f [KEPT]\n",
+                                __func__, best_a_sc, best_a_ref * 100.0, best_a_kld, best_a_tok0, best_a_score);
+                    }
+                }
+                std::error_code ec_a;
+                fs::remove(tmp_path, ec_a);
+            }
+        }
+
         // Universal Stage-3 Layer-Band Trim (~12s): drop deadweight early/late layers to slash tok0 KLD!
         if (!final_pairs.empty() && winner.refusal_rate <= 0.50) {
             int cur_start = winner.l_start;

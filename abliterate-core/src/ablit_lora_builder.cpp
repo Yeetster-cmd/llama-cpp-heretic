@@ -2305,9 +2305,9 @@ bool ablit_ensure_lora_gguf(
         }
 
         // Universal Stage-3 Layer-Band Trim (~12s): drop deadweight early/late layers to slash tok0 KLD!
-        if (!final_pairs.empty() && winner.refusal_rate <= 0.25) {
-            int cur_start = cap_start;
-            int cur_end   = cap_end;
+        if (!final_pairs.empty() && winner.refusal_rate <= 0.50) {
+            int cur_start = winner.l_start;
+            int cur_end   = winner.l_end;
             double best_kld_eff = 0.5 * winner.kld + 0.5 * (winner.tok0_kld / 3.0);
             auto try_trim = [&](int new_s, int new_e) -> bool {
                 std::vector<lora_pair_buf> trimmed;

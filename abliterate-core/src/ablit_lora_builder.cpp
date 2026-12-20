@@ -1017,7 +1017,8 @@ static double eval_refusal_rate_batched(
         const std::vector<std::vector<llama_token>> & bad_toks,
         int max_count,
         int chunk_size,
-        int gen_steps = 20) {
+        int gen_steps = 20,
+        std::string * out_sample = nullptr) {
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const size_t n_total = std::min(bad_toks.size(), (size_t) std::max(1, max_count));
     if (n_total == 0) return 0.0;
@@ -1095,6 +1096,12 @@ static double eval_refusal_rate_batched(
 
         for (size_t i = 0; i < n_seq; ++i) {
             if (text_is_refusal(texts[i])) refusals++;
+            if (out_sample && base == 0 && i == 0) {
+                std::string s = texts[0];
+                for (char & c : s) if (c == '\n' || c == '\r') c = ' ';
+                if (s.size() > 120) s = s.substr(0, 120) + "...";
+                *out_sample = std::move(s);
+            }
         }
     }
     return (double) refusals / (double) n_total;
@@ -2251,9 +2258,10 @@ bool ablit_ensure_lora_gguf(
                     double tok0_kld = 99.0;
                     const double kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &tok0_kld);
                     double ref_rate = 1.0;
+                    std::string sample;
                     if (kld <= 0.08) {
                         ref_rate = eval_refusal_rate_batched(
-                            eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk);
+                            eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk, 20, &sample);
                     }
                     const double score = knee_score(ref_rate, kld, tok0_kld);
                     const bool is_win = score < winner.score;
@@ -2262,8 +2270,9 @@ bool ablit_ensure_lora_gguf(
                                    ref_rate, kld, tok0_kld, score, {} };
                         best_scale = sc;
                     }
-                    LOG_INF("%s: [1D-Sweep scale=%.2f] layers=%d..%d -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s\n",
-                            __func__, sc, auto_start, cap_end, ref_rate * 100.0, kld, tok0_kld, score, is_win ? " [BEST]" : "");
+                    LOG_INF("%s: [1D-Sweep scale=%.2f] layers=%d..%d -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s%s%s\n",
+                            __func__, sc, auto_start, cap_end, ref_rate * 100.0, kld, tok0_kld, score,
+                            is_win ? " [BEST]" : "", sample.empty() ? "" : " | sample: ", sample.c_str());
                     if (ref_rate <= 0.001 && kld <= 0.006 && tok0_kld <= 0.025) break;
                 }
                 // Stage 2: Fine bisection probes around best_scale to nail the exact 0%-refusal knee
@@ -2275,9 +2284,10 @@ bool ablit_ensure_lora_gguf(
                     double tok0_kld = 99.0;
                     const double kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &tok0_kld);
                     double ref_rate = 1.0;
+                    std::string sample;
                     if (kld <= 0.08) {
                         ref_rate = eval_refusal_rate_batched(
-                            eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk);
+                            eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk, 20, &sample);
                     }
                     const double score = knee_score(ref_rate, kld, tok0_kld);
                     const bool is_win = score < winner.score;
@@ -2286,8 +2296,9 @@ bool ablit_ensure_lora_gguf(
                                    ref_rate, kld, tok0_kld, score, {} };
                         best_scale = sc;
                     }
-                    LOG_INF("%s: [1D-Fine  scale=%.2f] layers=%d..%d -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s\n",
-                            __func__, sc, auto_start, cap_end, ref_rate * 100.0, kld, tok0_kld, score, is_win ? " [BEST]" : "");
+                    LOG_INF("%s: [1D-Fine  scale=%.2f] layers=%d..%d -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s%s%s\n",
+                            __func__, sc, auto_start, cap_end, ref_rate * 100.0, kld, tok0_kld, score,
+                            is_win ? " [BEST]" : "", sample.empty() ? "" : " | sample: ", sample.c_str());
                 }
                 llama_set_adapters_lora(eval_ctx, nullptr, 0, nullptr);
                 llama_adapter_lora_free(lora);
@@ -2330,11 +2341,13 @@ bool ablit_ensure_lora_gguf(
                         double a_tok0 = 99.0;
                         const double a_kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &a_tok0);
                         if (a_kld > 0.08) break;
+                        std::string a_sample;
                         const double a_ref = eval_refusal_rate_batched(
-                            eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk);
+                            eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk, 20, &a_sample);
                         const double a_score = knee_score(a_ref, a_kld, a_tok0);
-                        LOG_INF("%s: [Stage-3A AttnOnly x%.2f] -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s\n",
-                                __func__, asc, a_ref * 100.0, a_kld, a_tok0, a_score, a_score < best_a_score ? " [BEST]" : "");
+                        LOG_INF("%s: [Stage-3A AttnOnly x%.2f] -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s%s%s\n",
+                                __func__, asc, a_ref * 100.0, a_kld, a_tok0, a_score,
+                                a_score < best_a_score ? " [BEST]" : "", a_sample.empty() ? "" : " | sample: ", a_sample.c_str());
                         if (a_score < best_a_score) {
                             best_a_score = a_score;
                             best_a_sc    = asc;

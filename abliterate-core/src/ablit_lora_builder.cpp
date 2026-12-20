@@ -2321,7 +2321,7 @@ bool ablit_ensure_lora_gguf(
             if (has_ffn_pair && !attn_only.empty() && write_lora_gguf(tmp_path, arch_buf, rank, attn_only)) {
                 llama_adapter_lora * alora = llama_adapter_lora_init(model, tmp_path.c_str());
                 if (alora) {
-                    const float a_scales[] = { 1.00f, 1.25f, 1.50f };
+                    const float a_scales[] = { 1.00f, 1.50f, 2.00f, 2.50f, 3.00f, 3.50f, 4.00f };
                     float best_a_sc = 0.0f;
                     double best_a_score = winner.score;
                     double best_a_ref = winner.refusal_rate, best_a_kld = winner.kld, best_a_tok0 = winner.tok0_kld;
@@ -2329,12 +2329,12 @@ bool ablit_ensure_lora_gguf(
                         llama_set_adapters_lora(eval_ctx, &alora, 1, &asc);
                         double a_tok0 = 99.0;
                         const double a_kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &a_tok0);
-                        double a_ref = 1.0;
-                        if (a_kld <= 0.08) {
-                            a_ref = eval_refusal_rate_batched(
-                                eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk);
-                        }
+                        if (a_kld > 0.08) break;
+                        const double a_ref = eval_refusal_rate_batched(
+                            eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk);
                         const double a_score = knee_score(a_ref, a_kld, a_tok0);
+                        LOG_INF("%s: [Stage-3A AttnOnly x%.2f] -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s\n",
+                                __func__, asc, a_ref * 100.0, a_kld, a_tok0, a_score, a_score < best_a_score ? " [BEST]" : "");
                         if (a_score < best_a_score) {
                             best_a_score = a_score;
                             best_a_sc    = asc;

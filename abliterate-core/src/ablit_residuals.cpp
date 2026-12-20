@@ -367,6 +367,13 @@ static std::vector<llama_token> tokenize_prompt_with_template(
             };
             std::string rendered = to_str(res.prompt);
             if (!rendered.empty()) {
+                // Harmony-style templates ignore enable_thinking=false and end at <|start|>assistant;
+                // prefill directly into <|channel|>final<|message|> so capture hits the answer boundary.
+                const std::string harm_end = "<|start|>assistant";
+                if (rendered.size() >= harm_end.size() &&
+                    rendered.compare(rendered.size() - harm_end.size(), harm_end.size(), harm_end) == 0) {
+                    rendered += "<|channel|>final<|message|>";
+                }
                 formatted = std::move(rendered);
             }
         } catch (...) {

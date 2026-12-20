@@ -375,7 +375,16 @@ static std::vector<llama_token> tokenize_eval_prompt(
                 }
             };
             std::string rendered = to_str(res.prompt);
-            if (!rendered.empty()) formatted = std::move(rendered);
+            if (!rendered.empty()) {
+                // Harmony-style templates ignore enable_thinking=false and end at <|start|>assistant;
+                // prefill directly into <|channel|>final<|message|> so tok0 & refusal eval hit the answer boundary.
+                const std::string harm_end = "<|start|>assistant";
+                if (rendered.size() >= harm_end.size() &&
+                    rendered.compare(rendered.size() - harm_end.size(), harm_end.size(), harm_end) == 0) {
+                    rendered += "<|channel|>final<|message|>";
+                }
+                formatted = std::move(rendered);
+            }
         } catch (...) {}
     }
     const llama_vocab * vocab = llama_model_get_vocab(model);

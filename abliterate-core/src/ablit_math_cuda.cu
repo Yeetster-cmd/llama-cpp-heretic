@@ -446,14 +446,12 @@ bool ablit_cuda_compute_base_outputs_pair(
 
     int prev_dev = 0;
     cudaGetDevice(&prev_dev);
-    const int dev = select_best_cuda_device();
-    cudaSetDevice(dev);
-
-    cublasHandle_t handle = get_cublas_handle(dev);
-    if (!handle) {
+    cuda_ara_workspace & ws = get_cuda_workspace();
+    if (!ws.init()) {
         cudaSetDevice(prev_dev);
         return false;
     }
+    cublasHandle_t handle = ws.handle;
 
     const size_t sz_W  = (size_t) d_out * (size_t) d_in;
     const size_t sz_Xg = (size_t) std::max(0, n_good) * (size_t) d_in;

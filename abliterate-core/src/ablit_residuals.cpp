@@ -405,7 +405,7 @@ bool ablit_collect_ara_activations(
 
     const int n_layer = llama_model_n_layer(model);
     const size_t n_good = std::min(good_prompts.size(), (size_t) std::max(300, params.max_prompts));
-    const size_t n_bad  = std::min(bad_prompts.size(),  (size_t) std::max(300, params.max_prompts));
+    const size_t n_bad  = std::min(bad_prompts.size(),  (size_t) std::max(128, params.max_prompts));
 
     auto tmpls = common_chat_templates_init(model, "");
 

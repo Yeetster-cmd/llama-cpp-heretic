@@ -14,7 +14,7 @@ struct common_abliteration_params {
     int         lora_rank          = 4;     // LoRA rank (default 4 to prevent overparameterization on 64 prompts)
     bool        attn_only          = false; // Only ablate attn_output (leave ffn_down untouched)
     int         max_prompts        = 64;    // Contrasting prompt pairs for ARA calibration (fit pool)
-    int         batch_size         = 16;    // Multi-seq prompt batch size during activation capture
+    int         batch_size         = 8;     // Multi-seq prompt batch size during activation capture
     int         layer_start        = -1;    // -1 = auto (searched in multi-trial mode, 25% in 1-trial)
     int         layer_end          = -1;    // -1 = auto (searched in multi-trial mode, 90% in 1-trial)
 

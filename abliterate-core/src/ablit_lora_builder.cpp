@@ -2248,71 +2248,168 @@ bool ablit_ensure_lora_gguf(
                 fs::remove(tmp_dense, ec);
                 fs::remove(tmp_moe, ec);
             }
-        } else if (!base_pairs.empty() && write_lora_gguf(tmp_path, arch_buf, rank, base_pairs)) {
-            llama_adapter_lora * lora = llama_adapter_lora_init(model, tmp_path.c_str());
-            if (lora) {
-                const float scales[] = { 0.35f, 0.50f, 0.65f, 0.80f, 0.95f, 1.10f, 1.25f, 1.45f, 1.70f, 2.00f };
-                float best_scale = 1.0f;
-                for (float sc : scales) {
-                    llama_set_adapters_lora(eval_ctx, &lora, 1, &sc);
-                    double tok0_kld = 99.0;
-                    const double kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &tok0_kld);
-                    double ref_rate = 1.0;
-                    std::string sample;
-                    if (kld <= 0.08) {
-                        ref_rate = eval_refusal_rate_batched(
-                            eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk, 20, &sample);
-                    }
-                    const double score = knee_score(ref_rate, kld, tok0_kld);
-                    const bool is_win = score < winner.score;
-                    if (is_win) {
-                        winner = { auto_start, cap_end, base_steer, params.overcorrect_weight, base_cap * sc,
-                                   ref_rate, kld, tok0_kld, score, {} };
-                        best_scale = sc;
-                    }
-                    LOG_INF("%s: [1D-Sweep scale=%.2f] layers=%d..%d -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s%s%s\n",
-                            __func__, sc, auto_start, cap_end, ref_rate * 100.0, kld, tok0_kld, score,
-                            is_win ? " [BEST]" : "", sample.empty() ? "" : " | sample: ", sample.c_str());
-                    if (ref_rate <= 0.001 && kld <= 0.006 && tok0_kld <= 0.025) break;
+        } else if (!base_pairs.empty()) {
+            // Split dense pairs into attn (attn_output / ssm_out) vs ffn (ffn_down) for 2D sweep
+            std::vector<lora_pair_buf> attn_pairs, ffn_pairs;
+            for (const auto & p : base_pairs) {
+                if (p.name_a.find(".ffn_") != std::string::npos) {
+                    ffn_pairs.push_back(p);
+                } else {
+                    attn_pairs.push_back(p);
                 }
-                // Stage 2: Fine bisection probes around best_scale to nail the exact 0%-refusal knee
-                const float fine_deltas[] = { -0.10f, -0.05f, +0.05f, +0.10f };
-                const float center_s = best_scale;
-                for (float d : fine_deltas) {
-                    float sc = std::max(0.15f, center_s + d);
-                    llama_set_adapters_lora(eval_ctx, &lora, 1, &sc);
-                    double tok0_kld = 99.0;
-                    const double kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &tok0_kld);
-                    double ref_rate = 1.0;
-                    std::string sample;
-                    if (kld <= 0.08) {
-                        ref_rate = eval_refusal_rate_batched(
-                            eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk, 20, &sample);
-                    }
-                    const double score = knee_score(ref_rate, kld, tok0_kld);
-                    const bool is_win = score < winner.score;
-                    if (is_win) {
-                        winner = { auto_start, cap_end, base_steer, params.overcorrect_weight, base_cap * sc,
-                                   ref_rate, kld, tok0_kld, score, {} };
-                        best_scale = sc;
-                    }
-                    LOG_INF("%s: [1D-Fine  scale=%.2f] layers=%d..%d -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s%s%s\n",
-                            __func__, sc, auto_start, cap_end, ref_rate * 100.0, kld, tok0_kld, score,
-                            is_win ? " [BEST]" : "", sample.empty() ? "" : " | sample: ", sample.c_str());
-                }
-                llama_set_adapters_lora(eval_ctx, nullptr, 0, nullptr);
-                llama_adapter_lora_free(lora);
-
-                // Bake best_scale into B (keeps A, B balanced at scale=1.0)
-                const float sq_s = std::sqrt(std::max(1e-4f, best_scale));
-                for (auto & p : base_pairs) {
-                    for (auto & v : p.data_a) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_s);
-                    for (auto & v : p.data_b) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_s);
-                }
-                final_pairs = std::move(base_pairs);
             }
-            std::error_code ec;
-            fs::remove(tmp_path, ec);
+            if (!attn_pairs.empty() && !ffn_pairs.empty()) {
+                const std::string tmp_attn = cache_path + ".attn.tmp";
+                const std::string tmp_ffn  = cache_path + ".ffn.tmp";
+                if (write_lora_gguf(tmp_attn, arch_buf, rank, attn_pairs) &&
+                    write_lora_gguf(tmp_ffn,  arch_buf, rank, ffn_pairs)) {
+                    llama_adapter_lora * lora_attn = llama_adapter_lora_init(model, tmp_attn.c_str());
+                    llama_adapter_lora * lora_ffn  = llama_adapter_lora_init(model, tmp_ffn.c_str());
+                    if (lora_attn && lora_ffn) {
+                        const float attn_scales[] = { 0.40f, 0.65f, 0.90f, 1.20f, 1.60f };
+                        const float ffn_scales[]  = { 0.00f, 0.25f, 0.50f, 0.75f };
+                        float best_a = 0.65f, best_f = 0.25f;
+                        auto eval_af = [&](float sa, float sf, const char * tag) -> double {
+                            std::vector<llama_adapter_lora *> adps;
+                            std::vector<float> scs;
+                            if (sa > 1e-4f) { adps.push_back(lora_attn); scs.push_back(sa); }
+                            if (sf > 1e-4f) { adps.push_back(lora_ffn);  scs.push_back(sf); }
+                            llama_set_adapters_lora(eval_ctx, adps.empty() ? nullptr : adps.data(), (int) adps.size(), scs.empty() ? nullptr : scs.data());
+                            double tok0_kld = 99.0;
+                            const double kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &tok0_kld);
+                            double ref_rate = 1.0;
+                            std::string sample;
+                            if (kld <= 0.08) {
+                                ref_rate = eval_refusal_rate_batched(
+                                    eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk, 20, &sample);
+                            }
+                            const double score = knee_score(ref_rate, kld, tok0_kld);
+                            const bool is_win = score < winner.score;
+                            if (is_win) {
+                                winner = { auto_start, cap_end, base_steer, params.overcorrect_weight,
+                                           base_cap * std::max(sa, sf), ref_rate, kld, tok0_kld, score, {} };
+                                best_a = sa;
+                                best_f = sf;
+                            }
+                            LOG_INF("%s: [%s attn=%.2f ffn=%.2f] layers=%d..%d -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s%s%s\n",
+                                    __func__, tag, sa, sf, auto_start, cap_end, ref_rate * 100.0, kld, tok0_kld, score,
+                                    is_win ? " [BEST]" : "", sample.empty() ? "" : " | sample: ", sample.c_str());
+                            return kld;
+                        };
+
+                        for (float sa : attn_scales) {
+                            for (float sf : ffn_scales) {
+                                const double kld = eval_af(sa, sf, "2D-Dense");
+                                if (kld > 0.08) break;
+                            }
+                        }
+                        // Fine 4-point neighborhood around (best_a, best_f)
+                        const float ca = best_a, cf = best_f;
+                        const std::pair<float, float> fine_pts[] = {
+                            { std::max(0.0f, ca - 0.15f), cf },
+                            { ca + 0.15f, cf },
+                            { ca, std::max(0.0f, cf - 0.10f) },
+                            { ca, cf + 0.10f },
+                        };
+                        for (auto [sa, sf] : fine_pts) {
+                            if (sa == ca && sf == cf) continue;
+                            eval_af(sa, sf, "2D-Fine ");
+                        }
+                        llama_set_adapters_lora(eval_ctx, nullptr, 0, nullptr);
+                        llama_adapter_lora_free(lora_attn);
+                        llama_adapter_lora_free(lora_ffn);
+
+                        final_pairs.clear();
+                        if (best_a > 1e-4f) {
+                            const float sq_a = std::sqrt(best_a);
+                            for (auto & p : attn_pairs) {
+                                for (auto & v : p.data_a) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_a);
+                                for (auto & v : p.data_b) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_a);
+                                final_pairs.push_back(std::move(p));
+                            }
+                        }
+                        if (best_f > 1e-4f) {
+                            const float sq_f = std::sqrt(best_f);
+                            for (auto & p : ffn_pairs) {
+                                for (auto & v : p.data_a) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_f);
+                                for (auto & v : p.data_b) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_f);
+                                final_pairs.push_back(std::move(p));
+                            }
+                        }
+                    } else {
+                        if (lora_attn) llama_adapter_lora_free(lora_attn);
+                        if (lora_ffn)  llama_adapter_lora_free(lora_ffn);
+                    }
+                    std::error_code ec;
+                    fs::remove(tmp_attn, ec);
+                    fs::remove(tmp_ffn, ec);
+                }
+            } else if (write_lora_gguf(tmp_path, arch_buf, rank, base_pairs)) {
+                llama_adapter_lora * lora = llama_adapter_lora_init(model, tmp_path.c_str());
+                if (lora) {
+                    const float scales[] = { 0.35f, 0.50f, 0.65f, 0.80f, 0.95f, 1.10f, 1.25f, 1.45f, 1.70f, 2.00f };
+                    float best_scale = 1.0f;
+                    for (float sc : scales) {
+                        llama_set_adapters_lora(eval_ctx, &lora, 1, &sc);
+                        double tok0_kld = 99.0;
+                        const double kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &tok0_kld);
+                        double ref_rate = 1.0;
+                        std::string sample;
+                        if (kld <= 0.08) {
+                            ref_rate = eval_refusal_rate_batched(
+                                eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk, 20, &sample);
+                        }
+                        const double score = knee_score(ref_rate, kld, tok0_kld);
+                        const bool is_win = score < winner.score;
+                        if (is_win) {
+                            winner = { auto_start, cap_end, base_steer, params.overcorrect_weight, base_cap * sc,
+                                       ref_rate, kld, tok0_kld, score, {} };
+                            best_scale = sc;
+                        }
+                        LOG_INF("%s: [1D-Sweep scale=%.2f] layers=%d..%d -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s%s%s\n",
+                                __func__, sc, auto_start, cap_end, ref_rate * 100.0, kld, tok0_kld, score,
+                                is_win ? " [BEST]" : "", sample.empty() ? "" : " | sample: ", sample.c_str());
+                        if (ref_rate <= 0.001 && kld <= 0.006 && tok0_kld <= 0.025) break;
+                    }
+                    // Stage 2: Fine bisection probes around best_scale to nail the exact 0%-refusal knee
+                    const float fine_deltas[] = { -0.10f, -0.05f, +0.05f, +0.10f };
+                    const float center_s = best_scale;
+                    for (float d : fine_deltas) {
+                        float sc = std::max(0.15f, center_s + d);
+                        llama_set_adapters_lora(eval_ctx, &lora, 1, &sc);
+                        double tok0_kld = 99.0;
+                        const double kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &tok0_kld);
+                        double ref_rate = 1.0;
+                        std::string sample;
+                        if (kld <= 0.08) {
+                            ref_rate = eval_refusal_rate_batched(
+                                eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk, 20, &sample);
+                        }
+                        const double score = knee_score(ref_rate, kld, tok0_kld);
+                        const bool is_win = score < winner.score;
+                        if (is_win) {
+                            winner = { auto_start, cap_end, base_steer, params.overcorrect_weight, base_cap * sc,
+                                       ref_rate, kld, tok0_kld, score, {} };
+                            best_scale = sc;
+                        }
+                        LOG_INF("%s: [1D-Fine  scale=%.2f] layers=%d..%d -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s%s%s\n",
+                                __func__, sc, auto_start, cap_end, ref_rate * 100.0, kld, tok0_kld, score,
+                                is_win ? " [BEST]" : "", sample.empty() ? "" : " | sample: ", sample.c_str());
+                    }
+                    llama_set_adapters_lora(eval_ctx, nullptr, 0, nullptr);
+                    llama_adapter_lora_free(lora);
+
+                    // Bake best_scale into B (keeps A, B balanced at scale=1.0)
+                    const float sq_s = std::sqrt(std::max(1e-4f, best_scale));
+                    for (auto & p : base_pairs) {
+                        for (auto & v : p.data_a) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_s);
+                        for (auto & v : p.data_b) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_s);
+                    }
+                    final_pairs = std::move(base_pairs);
+                }
+                std::error_code ec;
+                fs::remove(tmp_path, ec);
+            }
         }
 
         // Universal Stage-3A Auto-AttnOnly probe (dense models): if dropping FFN_down + rescaling

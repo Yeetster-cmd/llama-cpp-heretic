@@ -34,7 +34,7 @@ struct common_abliteration_params {
     // ARA v2 guardrails & search knobs
     int         tf_kld_tokens        = 24;     // Teacher-forced continuation tokens for KLD eval
     float       max_kld              = 0.05f;  // Hard KLD guardrail for constrained Pareto knee pick
-    int         seq_blocks           = 3;      // Sequential block-wise capture passes (1 = single-pass, 3 = sequential)
+    int         seq_blocks           = 1;      // Sequential block-wise capture passes (1 = single-pass, 3 = sequential)
     bool        ridge_warm_start     = true;   // Dual N x N ridge warm start before AdamW
     int         prune_smoke_prompts  = 8;      // Stage-1 refusal smoke test prompt count
 

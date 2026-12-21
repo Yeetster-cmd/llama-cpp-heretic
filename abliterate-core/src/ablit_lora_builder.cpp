@@ -2266,9 +2266,9 @@ bool ablit_ensure_lora_gguf(
                     llama_adapter_lora * lora_attn = llama_adapter_lora_init(model, tmp_attn.c_str());
                     llama_adapter_lora * lora_ffn  = llama_adapter_lora_init(model, tmp_ffn.c_str());
                     if (lora_attn && lora_ffn) {
-                        const float attn_scales[] = { 0.40f, 0.65f, 0.90f, 1.20f, 1.60f };
-                        const float ffn_scales[]  = { 0.00f, 0.25f, 0.50f, 0.75f };
-                        float best_a = 0.65f, best_f = 0.25f;
+                        const float attn_scales[] = { 0.00f, 0.25f, 0.50f, 0.80f, 1.20f };
+                        const float ffn_scales[]  = { 0.00f, 0.25f, 0.50f, 0.75f, 1.00f };
+                        float best_a = 0.25f, best_f = 0.50f;
                         auto eval_af = [&](float sa, float sf, const char * tag) -> double {
                             std::vector<llama_adapter_lora *> adps;
                             std::vector<float> scs;
@@ -2299,21 +2299,27 @@ bool ablit_ensure_lora_gguf(
 
                         for (float sa : attn_scales) {
                             for (float sf : ffn_scales) {
+                                if (sa <= 1e-4f && sf <= 1e-4f) continue;
                                 const double kld = eval_af(sa, sf, "2D-Dense");
                                 if (kld > 0.08) break;
                             }
                         }
-                        // Fine 4-point neighborhood around (best_a, best_f)
-                        const float ca = best_a, cf = best_f;
-                        const std::pair<float, float> fine_pts[] = {
-                            { std::max(0.0f, ca - 0.15f), cf },
-                            { ca + 0.15f, cf },
-                            { ca, std::max(0.0f, cf - 0.10f) },
-                            { ca, cf + 0.10f },
-                        };
-                        for (auto [sa, sf] : fine_pts) {
-                            if (sa == ca && sf == cf) continue;
-                            eval_af(sa, sf, "2D-Fine ");
+                        // 2-round coordinate refinement around (best_a, best_f): coarse (±0.12/±0.10) then fine (±0.05/±0.05)
+                        const std::pair<float, float> refine_steps[] = { { 0.12f, 0.10f }, { 0.05f, 0.05f } };
+                        for (int r = 0; r < 2; ++r) {
+                            const float ca = best_a, cf = best_f;
+                            const float da = refine_steps[r].first, df = refine_steps[r].second;
+                            const char * rtag = (r == 0) ? "2D-Fine1" : "2D-Fine2";
+                            const std::pair<float, float> fine_pts[] = {
+                                { std::max(0.0f, ca - da), cf },
+                                { ca + da, cf },
+                                { ca, std::max(0.0f, cf - df) },
+                                { ca, cf + df },
+                            };
+                            for (auto [sa, sf] : fine_pts) {
+                                if ((sa == ca && sf == cf) || (sa <= 1e-4f && sf <= 1e-4f)) continue;
+                                eval_af(sa, sf, rtag);
+                            }
                         }
                         llama_set_adapters_lora(eval_ctx, nullptr, 0, nullptr);
                         llama_adapter_lora_free(lora_attn);
@@ -2409,69 +2415,6 @@ bool ablit_ensure_lora_gguf(
                 }
                 std::error_code ec;
                 fs::remove(tmp_path, ec);
-            }
-        }
-
-        // Universal Stage-3A Auto-AttnOnly probe (dense models): if dropping FFN_down + rescaling
-        // attention gets a strictly better knee_score, automatically switch to attn-only!
-        bool has_3d_pair = false;
-        for (const auto & p : final_pairs) if (p.n_expert > 1) { has_3d_pair = true; break; }
-        if (!final_pairs.empty() && !has_3d_pair) {
-            std::vector<lora_pair_buf> attn_only;
-            bool has_ffn_pair = false;
-            for (const auto & p : final_pairs) {
-                if (p.name_a.find(".ffn_") != std::string::npos) {
-                    has_ffn_pair = true;
-                } else {
-                    attn_only.push_back(p);
-                }
-            }
-            if (has_ffn_pair && !attn_only.empty() && write_lora_gguf(tmp_path, arch_buf, rank, attn_only)) {
-                llama_adapter_lora * alora = llama_adapter_lora_init(model, tmp_path.c_str());
-                if (alora) {
-                    const float a_scales[] = { 1.00f, 1.50f, 2.00f, 2.50f, 3.00f, 3.50f, 4.00f };
-                    float best_a_sc = 0.0f;
-                    double best_a_score = winner.score;
-                    double best_a_ref = winner.refusal_rate, best_a_kld = winner.kld, best_a_tok0 = winner.tok0_kld;
-                    for (float asc : a_scales) {
-                        llama_set_adapters_lora(eval_ctx, &alora, 1, &asc);
-                        double a_tok0 = 99.0;
-                        const double a_kld = eval_tf_kld_batched(eval_ctx, n_vocab, dev_kld_base, eval_chunk, &a_tok0);
-                        if (a_kld > 0.08) break;
-                        std::string a_sample;
-                        const double a_ref = eval_refusal_rate_batched(
-                            eval_ctx, model, n_vocab, dev_bad_toks, (int) dev_bad_toks.size(), eval_chunk, 20, &a_sample);
-                        const double a_score = knee_score(a_ref, a_kld, a_tok0);
-                        LOG_INF("%s: [Stage-3A AttnOnly x%.2f] -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f%s%s%s\n",
-                                __func__, asc, a_ref * 100.0, a_kld, a_tok0, a_score,
-                                a_score < best_a_score ? " [BEST]" : "", a_sample.empty() ? "" : " | sample: ", a_sample.c_str());
-                        if (a_score < best_a_score) {
-                            best_a_score = a_score;
-                            best_a_sc    = asc;
-                            best_a_ref   = a_ref;
-                            best_a_kld   = a_kld;
-                            best_a_tok0  = a_tok0;
-                        }
-                    }
-                    llama_set_adapters_lora(eval_ctx, nullptr, 0, nullptr);
-                    llama_adapter_lora_free(alora);
-                    if (best_a_sc > 0.0f) {
-                        const float sq_a = std::sqrt(best_a_sc);
-                        for (auto & p : attn_only) {
-                            for (auto & v : p.data_a) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_a);
-                            for (auto & v : p.data_b) v = ggml_fp32_to_fp16(ggml_fp16_to_fp32(v) * sq_a);
-                        }
-                        final_pairs = std::move(attn_only);
-                        winner.refusal_rate = best_a_ref;
-                        winner.kld          = best_a_kld;
-                        winner.tok0_kld     = best_a_tok0;
-                        winner.score        = best_a_score;
-                        LOG_INF("%s: [Stage-3 Auto-AttnOnly scale=%.2f] dropped FFN -> dev_ref=%.1f%%, TF-KLD=%.4f (tok0=%.4f), score=%.4f [KEPT]\n",
-                                __func__, best_a_sc, best_a_ref * 100.0, best_a_kld, best_a_tok0, best_a_score);
-                    }
-                }
-                std::error_code ec_a;
-                fs::remove(tmp_path, ec_a);
             }
         }
 

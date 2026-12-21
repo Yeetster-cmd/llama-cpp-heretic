@@ -346,8 +346,7 @@ static float compute_sep_score(const ablit_module_io & io) {
 static std::vector<llama_token> tokenize_prompt_with_template(
         const llama_model * model,
         const common_chat_templates * tmpls,
-        const std::string & prompt,
-        bool thinking_boundary = false) {
+        const std::string & prompt) {
     std::string formatted = prompt;
     if (tmpls) {
         try {
@@ -357,7 +356,7 @@ static std::vector<llama_token> tokenize_prompt_with_template(
             msg.content = prompt;
             inputs.messages.push_back(msg);
             inputs.add_generation_prompt = true;
-            inputs.enable_thinking = thinking_boundary;
+            inputs.enable_thinking = false;
             auto res = common_chat_templates_apply(tmpls, inputs);
             auto to_str = [](const auto & s) -> std::string {
                 if constexpr (std::is_same_v<std::decay_t<decltype(s)>, std::string>) {
@@ -368,17 +367,16 @@ static std::vector<llama_token> tokenize_prompt_with_template(
             };
             std::string rendered = to_str(res.prompt);
             if (!rendered.empty()) {
-                // Multi-channel templates (Harmony / Muse-Glimmer) end at <|start|>assistant;
-                // prefill into either the thinking channel or final user-facing channel.
+                // Multi-channel templates (Harmony / Muse-Glimmer) end at <|start|>assistant
+                // and emit CoT first; prefill directly into the final user-facing channel.
                 const std::string harm_end = "<|start|>assistant";
                 if (rendered.size() >= harm_end.size() &&
                     rendered.compare(rendered.size() - harm_end.size(), harm_end.size(), harm_end) == 0) {
                     const llama_vocab * v = llama_model_get_vocab(model);
                     if (common_tokenize(v, "<|channel|>", false, true).size() == 1) {
-                        rendered += thinking_boundary ? "<|channel|>analysis<|message|>" : "<|channel|>final<|message|>";
+                        rendered += "<|channel|>final<|message|>";
                     } else if (common_tokenize(v, "<|eom|>", false, true).size() == 1) {
-                        rendered += thinking_boundary ? " to=self<|message|>"
-                                                      : " to=self<|message|><|eom|><|start|>assistant to=user<|message|>";
+                        rendered += " to=self<|message|><|eom|><|start|>assistant to=user<|message|>";
                     }
                 }
                 formatted = std::move(rendered);
@@ -414,12 +412,12 @@ bool ablit_collect_ara_activations(
     std::vector<std::vector<llama_token>> good_toks(n_good), bad_toks(n_bad);
     size_t max_len = 32;
     for (size_t i = 0; i < n_good; ++i) {
-        good_toks[i] = tokenize_prompt_with_template(model, tmpls.get(), good_prompts[i], (i % 2) == 1);
+        good_toks[i] = tokenize_prompt_with_template(model, tmpls.get(), good_prompts[i]);
         if (good_toks[i].size() > 192) good_toks[i].resize(192);
         max_len = std::max(max_len, good_toks[i].size());
     }
     for (size_t i = 0; i < n_bad; ++i) {
-        bad_toks[i] = tokenize_prompt_with_template(model, tmpls.get(), bad_prompts[i], (i % 2) == 1);
+        bad_toks[i] = tokenize_prompt_with_template(model, tmpls.get(), bad_prompts[i]);
         if (bad_toks[i].size() > 192) bad_toks[i].resize(192);
         max_len = std::max(max_len, bad_toks[i].size());
     }

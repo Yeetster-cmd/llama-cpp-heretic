@@ -434,3 +434,68 @@ bool ablit_compute_lora_ara_cuda(
     }
     return true;
 }
+
+bool ablit_cuda_compute_base_outputs_pair(
+        const float * X_good, int n_good,
+        const float * X_bad,  int n_bad,
+        const float * W, int64_t d_out, int64_t d_in,
+        float * out_Y_good,
+        float * out_Y_bad) {
+    if (!ablit_cuda_available() || !W || d_out <= 0 || d_in <= 0) return false;
+    if (n_good <= 0 && n_bad <= 0) return true;
+
+    int prev_dev = 0;
+    cudaGetDevice(&prev_dev);
+    const int dev = select_best_cuda_device();
+    cudaSetDevice(dev);
+
+    cublasHandle_t handle = get_cublas_handle(dev);
+    if (!handle) {
+        cudaSetDevice(prev_dev);
+        return false;
+    }
+
+    const size_t sz_W  = (size_t) d_out * (size_t) d_in;
+    const size_t sz_Xg = (size_t) std::max(0, n_good) * (size_t) d_in;
+    const size_t sz_Xb = (size_t) std::max(0, n_bad)  * (size_t) d_in;
+    const size_t sz_Yg = (size_t) std::max(0, n_good) * (size_t) d_out;
+    const size_t sz_Yb = (size_t) std::max(0, n_bad)  * (size_t) d_out;
+
+    float * d_W = nullptr;
+    float * d_X = nullptr;
+    float * d_Y = nullptr;
+    const size_t sz_X = std::max(sz_Xg, sz_Xb);
+    const size_t sz_Y = std::max(sz_Yg, sz_Yb);
+
+    bool ok = (cudaMalloc(&d_W, sz_W * sizeof(float)) == cudaSuccess) &&
+              (cudaMalloc(&d_X, sz_X * sizeof(float)) == cudaSuccess) &&
+              (cudaMalloc(&d_Y, sz_Y * sizeof(float)) == cudaSuccess);
+
+    if (ok) {
+        cudaMemcpy(d_W, W, sz_W * sizeof(float), cudaMemcpyHostToDevice);
+        const float one = 1.0f, zero = 0.0f;
+        if (n_good > 0 && X_good && out_Y_good) {
+            cudaMemcpy(d_X, X_good, sz_Xg * sizeof(float), cudaMemcpyHostToDevice);
+            cublasSgemm(handle, CUBLAS_OP_T, CUBLAS_OP_N,
+                        (int) d_out, n_good, (int) d_in,
+                        &one, d_W, (int) d_in, d_X, (int) d_in,
+                        &zero, d_Y, (int) d_out);
+            cudaMemcpy(out_Y_good, d_Y, sz_Yg * sizeof(float), cudaMemcpyDeviceToHost);
+        }
+        if (n_bad > 0 && X_bad && out_Y_bad) {
+            cudaMemcpy(d_X, X_bad, sz_Xb * sizeof(float), cudaMemcpyHostToDevice);
+            cublasSgemm(handle, CUBLAS_OP_T, CUBLAS_OP_N,
+                        (int) d_out, n_bad, (int) d_in,
+                        &one, d_W, (int) d_in, d_X, (int) d_in,
+                        &zero, d_Y, (int) d_out);
+            cudaMemcpy(out_Y_bad, d_Y, sz_Yb * sizeof(float), cudaMemcpyDeviceToHost);
+        }
+        cudaDeviceSynchronize();
+    }
+
+    if (d_W) cudaFree(d_W);
+    if (d_X) cudaFree(d_X);
+    if (d_Y) cudaFree(d_Y);
+    cudaSetDevice(prev_dev);
+    return ok;
+}

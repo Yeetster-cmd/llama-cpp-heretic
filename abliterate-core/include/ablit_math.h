@@ -65,6 +65,14 @@ void ablit_balance_lora_norms(std::vector<float> & A, std::vector<float> & B);
 // Returns true if CUDA/cuBLAS ARA backend is compiled in and a CUDA device is available.
 bool ablit_cuda_available();
 
+// GPU-accelerated Y_good = X_good @ W^T and Y_bad = X_bad @ W^T (uploads W once; returns false on OOM/CPU).
+bool ablit_cuda_compute_base_outputs_pair(
+    const float * X_good, int n_good,
+    const float * X_bad,  int n_bad,
+    const float * W, int64_t d_out, int64_t d_in,
+    float * out_Y_good,
+    float * out_Y_bad);
+
 // Direct CUDA/cuBLAS ARA optimizer (called automatically by ablit_compute_lora_ara when cfg.use_gpu=true).
 bool ablit_compute_lora_ara_cuda(
     const float * X_good, int n_good,

@@ -37,6 +37,7 @@ struct common_abliteration_params {
     int         seq_blocks           = 1;      // Sequential block-wise capture passes (1 = single-pass, 3 = sequential)
     bool        ridge_warm_start     = true;   // Dual N x N ridge warm start before AdamW
     int         prune_smoke_prompts  = 8;      // Stage-1 refusal smoke test prompt count
+    bool        run_holdout          = false;  // Run 100-prompt unseen holdout validation after building LoRA
 
     uint32_t    seed               = 42;
     std::string good_prompts_file;

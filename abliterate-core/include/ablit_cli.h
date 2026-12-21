@@ -115,6 +115,14 @@ inline void ablit_register_cli_args(AddOptFn && add_opt) {
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
 
     add_opt(common_arg(
+        {"--abliterate-holdout"},
+        "run 100-prompt unseen holdout validation after building the abliteration LoRA (default: off)",
+        [](common_params & params) {
+            params.abliteration.run_holdout = true;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
+
+    add_opt(common_arg(
         {"--abliterate-ridge-init"}, "on|off",
         "enable dual N x N ridge warm start before AdamW refinement (default: on)",
         [](common_params & params, const std::string & value) {

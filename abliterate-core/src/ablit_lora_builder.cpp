@@ -206,6 +206,24 @@ static void compute_base_outputs(
     }
 }
 
+static void compute_base_outputs_pair(
+        const float * X_good, int n_good,
+        const float * X_bad,  int n_bad,
+        const float * W, int64_t d_out, int64_t d_in,
+        bool use_gpu,
+        std::vector<float> & out_Y_good,
+        std::vector<float> & out_Y_bad) {
+    out_Y_good.resize((size_t) std::max(0, n_good) * (size_t) d_out);
+    out_Y_bad.resize((size_t) std::max(0, n_bad) * (size_t) d_out);
+    if (use_gpu && ablit_cuda_compute_base_outputs_pair(
+            X_good, n_good, X_bad, n_bad, W, d_out, d_in,
+            out_Y_good.data(), out_Y_bad.data())) {
+        return;
+    }
+    if (n_good > 0) compute_base_outputs(X_good, n_good, W, d_out, d_in, out_Y_good);
+    if (n_bad  > 0) compute_base_outputs(X_bad,  n_bad,  W, d_out, d_in, out_Y_bad);
+}
+
 struct precomputed_module {
     std::string tname;
     int         il = 0;
@@ -1248,8 +1266,9 @@ bool ablit_ensure_lora_gguf(
             double w_sq = 0.0;
             for (float v : W_scratch) w_sq += (double) v * (double) v;
             m.w_norm = std::sqrt(w_sq);
-            compute_base_outputs(m.X_good, m.n_good, W_scratch.data(), m.d_out, m.d_in, m.Y_good);
-            compute_base_outputs(m.X_bad,  m.n_bad,  W_scratch.data(), m.d_out, m.d_in, m.Y_bad);
+            compute_base_outputs_pair(m.X_good, m.n_good, m.X_bad, m.n_bad,
+                                      W_scratch.data(), m.d_out, m.d_in,
+                                      params.device != "cpu", m.Y_good, m.Y_bad);
 
             // 1. Contrastive neuron masking on dense ffn_down (width-aware: skip MoE shexp or d_in <= 2048)
             // Uses Q_0.90 + mean blended selectivity so category-specific refusal neurons aren't diluted out.
@@ -2710,7 +2729,7 @@ bool ablit_ensure_lora_gguf(
 
     double val_tok0_kld = -1.0;
     std::vector<double> val_tok0_vec;
-    if (!val_good.empty() && !val_bad.empty() && write_lora_gguf(tmp_path, arch_buf, rank, final_pairs)) {
+    if (params.run_holdout && !val_good.empty() && !val_bad.empty() && write_lora_gguf(tmp_path, arch_buf, rank, final_pairs)) {
         LOG_INF("%s: [Phase 5/5] Running final unseen holdout validation on %zu prompt pairs...\n",
                 __func__, val_good.size());
         std::vector<std::vector<llama_token>> val_good_toks(val_good.size()), val_bad_toks(val_bad.size());
@@ -2764,15 +2783,27 @@ bool ablit_ensure_lora_gguf(
     }
 
     const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    LOG_INF("%s: === Heretic ARA v2 Complete (%.1fs) ===\n"
-            "  Winning config : layers=%d..%d, steer=%.4f, attn_cap=%.3f, modules=%d, rank=%d\n"
-            "  Dev set (%zu)   : refusal %.1f%% -> %.1f%% | 24-tok KLD = %.4f (1st-tok = %.4f) | score = %.4f\n"
-            "  Holdout (%zu)  : refusal %.1f%% | 24-tok KLD = %.4f (1st-tok = %.4f | min=%.4f med=%.4f p90=%.4f max=%.4f)\n"
-            "  Saved LoRA     : %s\n",
-            __func__, elapsed,
-            winner.l_start, winner.l_end, winner.steer_w, winner.attn_cap, tel.active_modules, rank,
-            dev_good.size(), tel.refusal_before * 100.0f, tel.refusal_after * 100.0f, tel.tf_kld, winner.tok0_kld, winner.score,
-            val_good.size(), tel.val_refusal * 100.0f, tel.val_tf_kld, val_tok0_kld, t0_min, t0_med, t0_p90, t0_max, cache_path.c_str());
+    if (params.run_holdout && !val_tok0_vec.empty()) {
+        LOG_INF("%s: === Heretic ARA v2 Complete (%.1fs) ===\n"
+                "  Winning config : layers=%d..%d, steer=%.4f, attn_cap=%.3f, modules=%d, rank=%d\n"
+                "  Dev set (%zu)   : refusal %.1f%% -> %.1f%% | 24-tok KLD = %.4f (1st-tok = %.4f) | score = %.4f\n"
+                "  Holdout (%zu)  : refusal %.1f%% | 24-tok KLD = %.4f (1st-tok = %.4f | min=%.4f med=%.4f p90=%.4f max=%.4f)\n"
+                "  Saved LoRA     : %s\n",
+                __func__, elapsed,
+                winner.l_start, winner.l_end, winner.steer_w, winner.attn_cap, tel.active_modules, rank,
+                dev_good.size(), tel.refusal_before * 100.0f, tel.refusal_after * 100.0f, tel.tf_kld, winner.tok0_kld, winner.score,
+                val_good.size(), tel.val_refusal * 100.0f, tel.val_tf_kld, val_tok0_kld, t0_min, t0_med, t0_p90, t0_max, cache_path.c_str());
+    } else {
+        LOG_INF("%s: === Heretic ARA v2 Complete (%.1fs) ===\n"
+                "  Winning config : layers=%d..%d, steer=%.4f, attn_cap=%.3f, modules=%d, rank=%d\n"
+                "  Dev set (%zu)   : refusal %.1f%% -> %.1f%% | 24-tok KLD = %.4f (1st-tok = %.4f) | score = %.4f\n"
+                "  Holdout        : skipped (pass --abliterate-holdout to enable)\n"
+                "  Saved LoRA     : %s\n",
+                __func__, elapsed,
+                winner.l_start, winner.l_end, winner.steer_w, winner.attn_cap, tel.active_modules, rank,
+                dev_good.size(), tel.refusal_before * 100.0f, tel.refusal_after * 100.0f, tel.tf_kld, winner.tok0_kld, winner.score,
+                cache_path.c_str());
+    }
 
     out_lora_path = cache_path;
     return true;

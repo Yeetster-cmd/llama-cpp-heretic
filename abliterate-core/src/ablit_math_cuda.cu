@@ -271,11 +271,13 @@ bool ablit_compute_lora_ara_cuda(
     const size_t sz_A = (size_t) r * di;
     const size_t sz_B = (size_t) do_ * r;
 
+    const int n_knn = (cfg.n_good_knn > 0 && cfg.n_good_knn < n_good) ? cfg.n_good_knn : n_good;
+
     // 1. Whitening stats + shared CPU dual-ridge warm start (tiny N x N solve, <1 ms)
     std::vector<float> y_mean, y_inv_std;
     const float * inv_std_ptr = nullptr;
-    if (cfg.whiten_channels && n_good > 1) {
-        ablit_compute_whitening_stats(Y_good, n_good, do_, y_mean, y_inv_std);
+    if (cfg.whiten_channels && n_knn > 1) {
+        ablit_compute_whitening_stats(Y_good, n_knn, do_, y_mean, y_inv_std);
         inv_std_ptr = y_inv_std.data();
     }
 
@@ -304,7 +306,7 @@ bool ablit_compute_lora_ara_cuda(
     if (!ws.init()) { cudaSetDevice(prev_dev); return false; }
     cublasHandle_t handle = ws.handle;
 
-    const int kk_g = std::min(16, std::min(cfg.neighbor_count, n_good));
+    const int kk_g = std::min(16, std::min(cfg.neighbor_count, n_knn));
     const int kk_b = std::min(16, std::min(cfg.neighbor_count, n_bad));
 
     if (!ws.d_Xg.ensure((size_t) n_good * di) || !ws.d_Yg.ensure((size_t) n_good * do_) ||
@@ -359,10 +361,10 @@ bool ablit_compute_lora_ara_cuda(
     const int knn_blocks = (n_bad + 63) / 64;
 
     // Baseline distance for bounded repulsion margin (single small D2H of n_bad floats before loop)
-    k_pairwise_dist_whitened<<<dim3(n_bad, n_good), 256>>>(
-        ws.d_Yb.ptr, ws.d_Yg.ptr, d_inv_std_ptr, ws.d_Dg.ptr, n_bad, n_good, do_, inv_sqrt_d);
+    k_pairwise_dist_whitened<<<dim3(n_bad, n_knn), 256>>>(
+        ws.d_Yb.ptr, ws.d_Yg.ptr, d_inv_std_ptr, ws.d_Dg.ptr, n_bad, n_knn, do_, inv_sqrt_d);
     k_soft_knn_coeffs<<<knn_blocks, 64>>>(
-        ws.d_Dg.ptr, n_bad, n_good, kk_g, 0.0f, 0.0f, tau, do_,
+        ws.d_Dg.ptr, n_bad, n_knn, kk_g, 0.0f, 0.0f, tau, do_,
         ws.d_tk_idx_g.ptr, ws.d_tk_coeff_g.ptr, ws.d_row_loss.ptr);
     std::vector<float> h_row_loss((size_t) n_bad);
     cudaMemcpy(h_row_loss.data(), ws.d_row_loss.ptr, (size_t) n_bad * sizeof(float), cudaMemcpyDeviceToHost);
@@ -386,11 +388,11 @@ bool ablit_compute_lora_ara_cuda(
             cublasSgemm(handle, CUBLAS_OP_N, CUBLAS_OP_N, do_, n_good, fk, &fisher_grad_scale, ws.d_Wfish.ptr, do_, ws.d_Pfish.ptr, fk, &one, ws.d_gYg.ptr, do_);
         }
 
-        k_pairwise_dist_whitened<<<dim3(n_bad, n_good), 256>>>(ws.d_nYb.ptr, ws.d_Yg.ptr, d_inv_std_ptr, ws.d_Dg.ptr, n_bad, n_good, do_, inv_sqrt_d);
+        k_pairwise_dist_whitened<<<dim3(n_bad, n_knn), 256>>>(ws.d_nYb.ptr, ws.d_Yg.ptr, d_inv_std_ptr, ws.d_Dg.ptr, n_bad, n_knn, do_, inv_sqrt_d);
         k_pairwise_dist_whitened<<<dim3(n_bad, n_bad),  256>>>(ws.d_nYb.ptr, ws.d_Yb.ptr, d_inv_std_ptr, ws.d_Db.ptr, n_bad, n_bad,  do_, inv_sqrt_d);
 
         k_soft_knn_coeffs<<<knn_blocks, 64>>>(
-            ws.d_Dg.ptr, n_bad, n_good, kk_g, cfg.steer_bad_weight, 0.0f, tau, do_,
+            ws.d_Dg.ptr, n_bad, n_knn, kk_g, cfg.steer_bad_weight, 0.0f, tau, do_,
             ws.d_tk_idx_g.ptr, ws.d_tk_coeff_g.ptr, (step + 1 == cfg.steps) ? ws.d_row_loss.ptr : nullptr);
         k_soft_knn_coeffs<<<knn_blocks, 64>>>(
             ws.d_Db.ptr, n_bad, n_bad,  kk_b, cfg.steer_bad_weight * cfg.overcorrect_weight, rep_margin, tau, do_,

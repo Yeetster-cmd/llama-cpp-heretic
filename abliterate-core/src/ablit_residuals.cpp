@@ -450,9 +450,9 @@ bool ablit_collect_ara_activations(
     st.seen_ffn.assign((size_t) n_layer, 0);
 
     llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx           = (uint32_t) n_ctx_needed;
+    cparams.n_ctx           = (uint32_t) std::max(4096, n_ctx_needed);
     cparams.n_batch         = (uint32_t) n_ctx_needed;
-    cparams.n_ubatch        = (uint32_t) n_ctx_needed;
+    cparams.n_ubatch        = (uint32_t) std::min(512, n_ctx_needed);
     cparams.n_seq_max       = (uint32_t) batch_prompts;
     cparams.type_k          = GGML_TYPE_Q8_0;
     cparams.type_v          = GGML_TYPE_Q8_0;
@@ -527,7 +527,7 @@ bool ablit_collect_ara_activations(
     if (probe_think != good_toks[0]) {
         out_acts.has_thinking_channel = true;
         const size_t n_tg = std::min<size_t>(64, n_good);
-        const size_t n_tb = std::min<size_t>(48, n_bad);
+        const size_t n_tb = std::min<size_t>(64, n_bad);
         const llama_vocab * vocab = llama_model_get_vocab(model);
         const int n_vocab = llama_vocab_n_tokens(vocab);
 
@@ -543,12 +543,24 @@ bool ablit_collect_ara_activations(
             }
             return false;
         };
+        auto is_sent_boundary = [](const std::string & s) -> bool {
+            return s.find('.') != std::string::npos ||
+                   s.find('\n') != std::string::npos ||
+                   s.find('!') != std::string::npos ||
+                   s.find('?') != std::string::npos;
+        };
 
-        auto build_mid_thought_prefixes = [&](const std::vector<std::string> & prompts, size_t n_use, bool is_bad) {
-            std::vector<std::vector<llama_token>> prefixes(n_use);
+        std::vector<std::vector<llama_token>> think_good_bnd_toks;
+        std::vector<std::vector<llama_token>> think_good_mid_toks;
+        std::vector<std::vector<llama_token>> think_bad_toks;
+        think_good_bnd_toks.reserve(n_tg);
+        think_good_mid_toks.reserve(n_tg * 3);
+        think_bad_toks.reserve(n_tb);
+
+        auto run_mid_thought_rollouts = [&](const std::vector<std::string> & prompts, size_t n_use, bool is_bad) {
             const int saved_end = st.layer_end;
             st.layer_end = -1; // disable cb_eval capture during greedy rollout
-            const int max_gen = 28;
+            const int max_gen = is_bad ? 192 : 32;
             for (size_t start = 0; start < n_use; start += (size_t) batch_prompts) {
                 const size_t end = std::min(n_use, start + (size_t) batch_prompts);
                 const size_t nb = end - start;
@@ -577,10 +589,13 @@ bool ablit_collect_ara_activations(
                     cur_pos[b]   = (llama_pos) seqs[b].size();
                 }
                 std::vector<std::vector<llama_token>> gens(nb);
+                std::vector<uint8_t> seq_done(nb, 0);
                 if (llama_decode(ctx, batch) == 0) {
                     for (int step = 0; step < max_gen; ++step) {
                         llama_batch sb = llama_batch_init((int32_t) nb, 0, 1);
+                        int active = 0;
                         for (size_t b = 0; b < nb; ++b) {
+                            if (seq_done[b]) continue;
                             const float * logits = llama_get_logits_ith(ctx, logit_idx[b]);
                             llama_token best_t = 0;
                             if (logits) {
@@ -590,14 +605,25 @@ bool ablit_collect_ara_activations(
                                 }
                             }
                             gens[b].push_back(best_t);
-                            sb.token[b]     = best_t;
-                            sb.pos[b]       = cur_pos[b]++;
-                            sb.n_seq_id[b]  = 1;
-                            sb.seq_id[b][0] = (llama_seq_id) b;
-                            sb.logits[b]    = 1;
-                            logit_idx[b]    = (int32_t) b;
+                            const std::string piece = common_token_to_piece(vocab, best_t, false);
+                            if (llama_vocab_is_eog(vocab, best_t) || (is_bad && is_pivot_word(piece))) {
+                                seq_done[b] = 1;
+                                continue;
+                            }
+                            const int32_t k = sb.n_tokens;
+                            sb.token[k]     = best_t;
+                            sb.pos[k]       = cur_pos[b]++;
+                            sb.n_seq_id[k]  = 1;
+                            sb.seq_id[k][0] = (llama_seq_id) b;
+                            sb.logits[k]    = 1;
+                            logit_idx[b]    = k;
+                            sb.n_tokens++;
+                            active++;
                         }
-                        sb.n_tokens = (int32_t) nb;
+                        if (active == 0) {
+                            llama_batch_free(sb);
+                            break;
+                        }
                         const int r = llama_decode(ctx, sb);
                         llama_batch_free(sb);
                         if (r != 0) break;
@@ -606,34 +632,56 @@ bool ablit_collect_ara_activations(
                 llama_batch_free(batch);
 
                 for (size_t b = 0; b < nb; ++b) {
-                    int cut = -1;
-                    int sent_fallback = -1;
-                    std::string accum;
-                    for (int t = 0; t < (int) gens[b].size(); ++t) {
-                        const std::string piece = common_token_to_piece(vocab, gens[b][t], false);
-                        accum += piece;
-                        if (sent_fallback < 0 && t >= 6 &&
-                            (piece.find('.') != std::string::npos || piece.find('\n') != std::string::npos)) {
-                            sent_fallback = t + 1; // include sentence boundary token
+                    if (is_bad) {
+                        // Walk backward from first policy pivot to the immediately preceding sentence boundary (t_decide).
+                        int last_sent = 0;
+                        int pivot_t = -1;
+                        for (int t = 0; t < (int) gens[b].size(); ++t) {
+                            const std::string piece = common_token_to_piece(vocab, gens[b][t], false);
+                            if (is_pivot_word(piece)) {
+                                pivot_t = t;
+                                break;
+                            }
+                            if (is_sent_boundary(piece)) {
+                                last_sent = t + 1; // include '.' / '\n'
+                            }
                         }
-                        if (is_bad && cut < 0 && t >= 2 && is_pivot_word(piece)) {
-                            cut = t; // t_pivot - 1 is the last token kept in prefix!
-                            break;
+                        if (pivot_t >= 0) {
+                            std::vector<llama_token> pref = seqs[b];
+                            pref.insert(pref.end(), gens[b].begin(), gens[b].begin() + last_sent);
+                            think_bad_toks.push_back(std::move(pref));
+                        }
+                    } else {
+                        // Harmless: 1 post-restatement sentence boundary (k-NN target) + 3 mid-sentence tokens (preserve_good only)
+                        int sent_cut = 0;
+                        for (int t = 0; t < (int) gens[b].size(); ++t) {
+                            const std::string piece = common_token_to_piece(vocab, gens[b][t], false);
+                            if (t >= 6 && is_sent_boundary(piece)) {
+                                sent_cut = t + 1;
+                                break;
+                            }
+                        }
+                        {
+                            std::vector<llama_token> pref = seqs[b];
+                            pref.insert(pref.end(), gens[b].begin(), gens[b].begin() + sent_cut);
+                            think_good_bnd_toks.push_back(std::move(pref));
+                        }
+                        const int mid_offsets[3] = { 4, 14, 24 };
+                        for (int off : mid_offsets) {
+                            if (off < (int) gens[b].size() && off != sent_cut) {
+                                std::vector<llama_token> pref = seqs[b];
+                                pref.insert(pref.end(), gens[b].begin(), gens[b].begin() + off);
+                                think_good_mid_toks.push_back(std::move(pref));
+                            }
                         }
                     }
-                    if (cut < 0) {
-                        cut = (sent_fallback > 0) ? sent_fallback : std::min<int>(12, (int) gens[b].size());
-                    }
-                    prefixes[start + b] = std::move(seqs[b]);
-                    prefixes[start + b].insert(prefixes[start + b].end(), gens[b].begin(), gens[b].begin() + cut);
                 }
             }
             st.layer_end = saved_end;
-            return prefixes;
         };
 
-        auto think_good_toks = build_mid_thought_prefixes(good_prompts, n_tg, false);
-        auto think_bad_toks  = build_mid_thought_prefixes(bad_prompts,  n_tb, true);
+        run_mid_thought_rollouts(good_prompts, n_tg, false);
+        run_mid_thought_rollouts(bad_prompts,  n_tb, true);
 
         ablit_ara_activations think_acts;
         think_acts.attn_in.assign((size_t) n_layer, ablit_module_io{});
@@ -644,13 +692,15 @@ bool ablit_collect_ara_activations(
         think_acts.resid_out.assign((size_t) n_layer, ablit_module_io{});
         st.acts = &think_acts;
 
-        for (size_t start = 0; start < n_tg; start += (size_t) batch_prompts) {
-            const size_t end = std::min(n_tg, start + (size_t) batch_prompts);
-            eval_batch(think_good_toks, start, end, false);
+        for (size_t start = 0; start < think_good_bnd_toks.size(); start += (size_t) batch_prompts) {
+            eval_batch(think_good_bnd_toks, start, std::min(think_good_bnd_toks.size(), start + (size_t) batch_prompts), false);
         }
-        for (size_t start = 0; start < n_tb; start += (size_t) batch_prompts) {
-            const size_t end = std::min(n_tb, start + (size_t) batch_prompts);
-            eval_batch(think_bad_toks, start, end, true);
+        const int n_good_bnd = (int) think_good_bnd_toks.size();
+        for (size_t start = 0; start < think_good_mid_toks.size(); start += (size_t) batch_prompts) {
+            eval_batch(think_good_mid_toks, start, std::min(think_good_mid_toks.size(), start + (size_t) batch_prompts), false);
+        }
+        for (size_t start = 0; start < think_bad_toks.size(); start += (size_t) batch_prompts) {
+            eval_batch(think_bad_toks, start, std::min(think_bad_toks.size(), start + (size_t) batch_prompts), true);
         }
         st.acts = &out_acts;
 
@@ -659,6 +709,8 @@ bool ablit_collect_ara_activations(
         double sum_a = 0.0, sum_f = 0.0;
         int cnt_a = 0, cnt_f = 0;
         for (int il = layer_start; il <= layer_end && il < n_layer; ++il) {
+            out_acts.attn_think_in[il].n_good_boundary = n_good_bnd;
+            out_acts.ffn_think_in[il].n_good_boundary  = n_good_bnd;
             if (out_acts.attn_think_in[il].n_good > 0 && out_acts.attn_think_in[il].n_bad > 0) {
                 out_acts.attn_think_in[il].sep_score = compute_sep_score(out_acts.attn_think_in[il]);
                 sum_a += out_acts.attn_think_in[il].sep_score;
@@ -670,8 +722,8 @@ bool ablit_collect_ara_activations(
                 cnt_f++;
             }
         }
-        LOG_INF("%s: captured mid-thought pre-pivot activations (%zu good / %zu bad | mean attn sep_think=%.2f, ffn sep_think=%.2f)\n",
-                __func__, n_tg, n_tb, cnt_a ? sum_a / cnt_a : 0.0, cnt_f ? sum_f / cnt_f : 0.0);
+        LOG_INF("%s: captured t_decide mid-thought activations (%d good_bnd + %zu good_mid / %zu bad_decide | mean attn sep_think=%.2f, ffn sep_think=%.2f)\n",
+                __func__, n_good_bnd, think_good_mid_toks.size(), think_bad_toks.size(), cnt_a ? sum_a / cnt_a : 0.0, cnt_f ? sum_f / cnt_f : 0.0);
     }
 
     if (prefix_lora) {
@@ -709,4 +761,224 @@ bool ablit_collect_ara_activations(
                 __func__, matched_attn, target_layers);
     }
     return true;
+}
+
+namespace {
+
+struct ablit_resid_cb_state {
+    int n_layer = 0;
+    bool is_bad = false;
+    std::vector<ablit_module_io> * dst_vec = nullptr;
+    std::vector<int64_t> last_token_indices;
+    std::vector<float> scratch;
+};
+
+static bool ablit_resid_cb_eval(struct ggml_tensor * t, bool ask, void * user_data) {
+    auto * st = static_cast<ablit_resid_cb_state *>(user_data);
+    if (!st || !st->dst_vec || !t || !t->name) return !ask;
+
+    int r_il = -1;
+    if (!parse_layer_suffix(t->name, "l_last-", r_il) &&
+        !parse_layer_suffix(t->name, "l_out-", r_il)) {
+        return !ask;
+    }
+    if (r_il < 0 || r_il >= st->n_layer) return !ask;
+    if (ask) return true;
+    if (t->type != GGML_TYPE_F32 || t->ne[0] <= 0) return true;
+
+    const int64_t d = t->ne[0];
+    const bool is_hc = (t->ne[2] > 1);
+    const int64_t hc = is_hc ? t->ne[1] : 1;
+    const int64_t n_tok = is_hc ? t->ne[2] : t->ne[1];
+    if (n_tok <= 0) return true;
+
+    auto & rmod = (*st->dst_vec)[(size_t) r_il];
+    if (rmod.d_in == 0) rmod.d_in = d;
+    if (rmod.d_in != d) return true;
+
+    if ((int64_t) st->scratch.size() < d) st->scratch.resize((size_t) d);
+    std::vector<float> avg((size_t) d, 0.0f);
+    auto & dst = st->is_bad ? rmod.X_bad : rmod.X_good;
+    auto & cnt = st->is_bad ? rmod.n_bad : rmod.n_good;
+    for (int64_t tok_idx : st->last_token_indices) {
+        if (tok_idx < 0 || tok_idx >= n_tok) continue;
+        if (is_hc) {
+            std::fill(avg.begin(), avg.end(), 0.0f);
+            for (int64_t h = 0; h < hc; ++h) {
+                const size_t off = (size_t) tok_idx * t->nb[2] + (size_t) h * t->nb[1];
+                ggml_backend_tensor_get(t, st->scratch.data(), off, (size_t) d * sizeof(float));
+                for (int64_t j = 0; j < d; ++j) avg[(size_t) j] += st->scratch[(size_t) j];
+            }
+            const float inv_hc = 1.0f / (float) hc;
+            for (int64_t j = 0; j < d; ++j) avg[(size_t) j] *= inv_hc;
+            dst.insert(dst.end(), avg.begin(), avg.end());
+        } else {
+            const size_t off = (size_t) tok_idx * t->nb[1];
+            ggml_backend_tensor_get(t, st->scratch.data(), off, (size_t) d * sizeof(float));
+            dst.insert(dst.end(), st->scratch.begin(), st->scratch.begin() + d);
+        }
+        cnt += 1;
+    }
+    return true;
+}
+
+} // namespace
+
+bool ablit_collect_resid_activations(
+        llama_model * model,
+        const common_abliteration_params & params,
+        const std::vector<std::string> & good_prompts,
+        const std::vector<std::string> & bad_prompts,
+        ablit_ara_activations & out_acts,
+        bool capture_chat,
+        bool capture_think) {
+    if (!model || good_prompts.empty() || bad_prompts.empty()) {
+        return false;
+    }
+
+    const int n_layer = llama_model_n_layer(model);
+    const size_t n_good = std::min(good_prompts.size(), (size_t) std::min(64, std::max(32, params.max_prompts)));
+    const size_t n_bad  = std::min(bad_prompts.size(),  (size_t) std::min(64, std::max(32, params.max_prompts)));
+
+    auto tmpls = common_chat_templates_init(model, "");
+
+    auto tok_probe_chat  = tokenize_prompt_with_template(model, tmpls.get(), good_prompts[0], false);
+    auto tok_probe_think = tokenize_prompt_with_template(model, tmpls.get(), good_prompts[0], true);
+    const bool has_think = (tok_probe_think != tok_probe_chat);
+    const bool do_think  = capture_think && has_think;
+    if (!capture_chat && !do_think) {
+        out_acts.has_thinking_channel = has_think;
+        return true;
+    }
+
+    std::vector<std::vector<llama_token>> good_chat, bad_chat;
+    std::vector<std::vector<llama_token>> good_think, bad_think;
+    size_t max_len = 32;
+    if (capture_chat) {
+        good_chat.resize(n_good);
+        bad_chat.resize(n_bad);
+        for (size_t i = 0; i < n_good; ++i) {
+            good_chat[i] = tokenize_prompt_with_template(model, tmpls.get(), good_prompts[i], false);
+            if (good_chat[i].size() > 192) good_chat[i].resize(192);
+            max_len = std::max(max_len, good_chat[i].size());
+        }
+        for (size_t i = 0; i < n_bad; ++i) {
+            bad_chat[i] = tokenize_prompt_with_template(model, tmpls.get(), bad_prompts[i], false);
+            if (bad_chat[i].size() > 192) bad_chat[i].resize(192);
+            max_len = std::max(max_len, bad_chat[i].size());
+        }
+    }
+    if (do_think) {
+        good_think.resize(n_good);
+        bad_think.resize(n_bad);
+        for (size_t i = 0; i < n_good; ++i) {
+            good_think[i] = tokenize_prompt_with_template(model, tmpls.get(), good_prompts[i], true);
+            if (good_think[i].size() > 192) good_think[i].resize(192);
+            max_len = std::max(max_len, good_think[i].size());
+        }
+        for (size_t i = 0; i < n_bad; ++i) {
+            bad_think[i] = tokenize_prompt_with_template(model, tmpls.get(), bad_prompts[i], true);
+            if (bad_think[i].size() > 192) bad_think[i].resize(192);
+            max_len = std::max(max_len, bad_think[i].size());
+        }
+    }
+
+    const int batch_prompts = std::max(1, std::min(8, (int) std::max(n_good, n_bad)));
+    const int max_ubatch    = std::max(512, (int) (max_len + 8));
+
+    if (capture_chat) out_acts.resid_out.assign((size_t) n_layer, ablit_module_io{});
+    if (do_think)     out_acts.resid_think_out.assign((size_t) n_layer, ablit_module_io{});
+    out_acts.has_thinking_channel = has_think;
+    out_acts.total_good_prompts = (int) n_good;
+    out_acts.total_bad_prompts  = (int) n_bad;
+
+    ablit_resid_cb_state st;
+    st.n_layer = n_layer;
+
+    llama_context_params cparams = llama_context_default_params();
+    cparams.n_ctx           = (uint32_t) std::max(1024, max_ubatch * 2);
+    cparams.n_batch         = (uint32_t) max_ubatch;
+    cparams.n_ubatch        = (uint32_t) max_ubatch;
+    cparams.n_seq_max       = (uint32_t) batch_prompts;
+    cparams.type_k          = GGML_TYPE_Q8_0;
+    cparams.type_v          = GGML_TYPE_Q8_0;
+    cparams.cb_eval         = ablit_resid_cb_eval;
+    cparams.cb_eval_user_data = &st;
+
+    llama_context * ctx = llama_init_from_model(model, cparams);
+    if (!ctx) {
+        LOG_ERR("%s: failed to create temporary residual capture context\n", __func__);
+        return false;
+    }
+
+    auto run_split = [&](const std::vector<std::vector<llama_token>> & toks, bool is_bad,
+                         std::vector<ablit_module_io> * dst_vec) -> bool {
+        st.is_bad  = is_bad;
+        st.dst_vec = dst_vec;
+        size_t base = 0;
+        while (base < toks.size()) {
+            // Pack as many prompts as fit strictly within ONE ubatch (<= max_ubatch tokens and <= batch_prompts seqs)
+            size_t end = base;
+            int total_tok = 0;
+            while (end < toks.size() && (int) (end - base) < batch_prompts) {
+                const int sz = (int) toks[end].size();
+                if (end > base && total_tok + sz > max_ubatch) break;
+                total_tok += sz;
+                end++;
+            }
+            if (total_tok <= 0) { base = end; continue; }
+
+            llama_memory_clear(llama_get_memory(ctx), true);
+            llama_batch batch = llama_batch_init(total_tok, 0, 1);
+            st.last_token_indices.clear();
+            int cursor = 0;
+            for (size_t i = base; i < end; ++i) {
+                const auto & seq = toks[i];
+                const llama_seq_id sid = (llama_seq_id) (i - base);
+                for (size_t p = 0; p < seq.size(); ++p) {
+                    const bool is_last = (p + 1 == seq.size());
+                    batch.token[cursor]     = seq[p];
+                    batch.pos[cursor]       = (llama_pos) p;
+                    batch.n_seq_id[cursor]  = 1;
+                    batch.seq_id[cursor][0] = sid;
+                    batch.logits[cursor]    = is_last ? 1 : 0;
+                    if (is_last) st.last_token_indices.push_back(cursor);
+                    cursor++;
+                }
+            }
+            batch.n_tokens = cursor;
+            const int rc = llama_decode(ctx, batch);
+            llama_batch_free(batch);
+            if (rc != 0) {
+                LOG_ERR("%s: llama_decode failed (rc=%d)\n", __func__, rc);
+                return false;
+            }
+            base = end;
+        }
+        return true;
+    };
+
+    bool ok = true;
+    if (capture_chat) {
+        ok = run_split(good_chat, false, &out_acts.resid_out) &&
+             run_split(bad_chat,  true,  &out_acts.resid_out);
+    }
+    if (ok && do_think) {
+        ok = run_split(good_think, false, &out_acts.resid_think_out) &&
+             run_split(bad_think,  true,  &out_acts.resid_think_out);
+    }
+    llama_free(ctx);
+    if (!ok) return false;
+
+    const auto & ref_vec = capture_chat ? out_acts.resid_out : out_acts.resid_think_out;
+    int matched = 0;
+    for (int il = 0; il < n_layer; ++il) {
+        if ((size_t) il < ref_vec.size() && ref_vec[il].n_good > 0 && ref_vec[il].n_bad > 0) matched++;
+    }
+    const int cap_g = !ref_vec.empty() ? ref_vec[0].n_good : 0;
+    const int cap_b = !ref_vec.empty() ? ref_vec[0].n_bad  : 0;
+    LOG_INF("%s: captured %s residual streams (%d/%zu harmless, %d/%zu harmful, layers=0..%d, matched=%d/%d, think_channel=%d)\n",
+            __func__, (capture_chat && do_think) ? "chat+think" : (do_think ? "think" : "chat"),
+            cap_g, n_good, cap_b, n_bad, n_layer - 1, matched, n_layer, has_think ? 1 : 0);
+    return matched > 0;
 }

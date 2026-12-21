@@ -332,7 +332,8 @@ bool ablit_dual_ridge_warm_start(
 
     const float wp = std::sqrt(std::max(1e-6f, cfg.preserve_good_weight));
     const float ws = std::sqrt(std::max(1e-6f, cfg.steer_bad_weight));
-    const int kk = std::min(cfg.neighbor_count, n_good);
+    const int n_knn = (cfg.n_good_knn > 0 && cfg.n_good_knn < n_good) ? cfg.n_good_knn : n_good;
+    const int kk = std::min(cfg.neighbor_count, n_knn);
     const float inv_sqrt_d = 1.0f / std::sqrt((float) std::max(1, do_));
     const float tau = std::max(1e-3f, cfg.soft_knn_temp);
 
@@ -341,8 +342,8 @@ bool ablit_dual_ridge_warm_start(
     #pragma omp parallel for schedule(static)
     for (int i = 0; i < n_bad; ++i) {
         const float * yb = Y_bad + (size_t) i * do_;
-        std::vector<std::pair<float, int>> dists((size_t) n_good);
-        for (int j = 0; j < n_good; ++j) {
+        std::vector<std::pair<float, int>> dists((size_t) n_knn);
+        for (int j = 0; j < n_knn; ++j) {
             const float * yg = Y_good + (size_t) j * do_;
             double sq = 0.0;
             if (inv_std) {
@@ -546,10 +547,12 @@ ablit_ara_result ablit_compute_lora_ara(
     const size_t sz_A = (size_t) r * (size_t) d_in;
     const size_t sz_B = (size_t) d_out * (size_t) r;
 
+    const int n_knn = (cfg.n_good_knn > 0 && cfg.n_good_knn < n_good) ? cfg.n_good_knn : n_good;
+
     std::vector<float> y_mean, y_inv_std;
     const float * inv_std_ptr = nullptr;
-    if (cfg.whiten_channels && n_good > 1) {
-        ablit_compute_whitening_stats(Y_good, n_good, do_, y_mean, y_inv_std);
+    if (cfg.whiten_channels && n_knn > 1) {
+        ablit_compute_whitening_stats(Y_good, n_knn, do_, y_mean, y_inv_std);
         inv_std_ptr = y_inv_std.data();
     }
 
@@ -573,7 +576,7 @@ ablit_ara_result ablit_compute_lora_ara(
 
     // Baseline whitened distance from Y_bad to Y_good for bounded repulsion margin
     const float base_d0 = soft_knn_loss_and_grad(
-        Y_bad, n_bad, Y_good, n_good, inv_std_ptr, do_,
+        Y_bad, n_bad, Y_good, n_knn, inv_std_ptr, do_,
         cfg.neighbor_count, cfg.soft_knn_temp, 0.0f, 0.0f, nullptr);
     const float rep_margin = std::max(1e-4f, cfg.repulsion_margin_mult * base_d0);
 
@@ -643,7 +646,7 @@ ablit_ara_result ablit_compute_lora_ara(
         // Loss 2: whitened smooth soft-kNN attraction + bounded hinge repulsion
         std::fill(gY_b.begin(), gY_b.end(), 0.0f);
         const float dist_to_good = soft_knn_loss_and_grad(
-            new_Y_b.data(), n_bad, Y_good, n_good, inv_std_ptr, do_,
+            new_Y_b.data(), n_bad, Y_good, n_knn, inv_std_ptr, do_,
             cfg.neighbor_count, cfg.soft_knn_temp, cfg.steer_bad_weight, 0.0f, gY_b.data());
         const float rep_hinge = soft_knn_loss_and_grad(
             new_Y_b.data(), n_bad, Y_bad, n_bad, inv_std_ptr, do_,

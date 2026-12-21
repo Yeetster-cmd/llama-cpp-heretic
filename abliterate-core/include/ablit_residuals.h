@@ -28,6 +28,7 @@ struct ablit_ara_activations {
     std::vector<std::map<int, ablit_module_io>> exps_in; // per layer -> expert_id -> input to blk.{il}.ffn_down_exps.weight
     std::vector<ablit_module_io> moe_out; // per layer: summed turn-boundary MoE outputs [N_g/N_b, d_out]
     std::vector<ablit_module_io> resid_out; // per layer: post-layer residual stream (l_out-{il} / l_last-{il}, HC-averaged)
+    std::vector<ablit_module_io> resid_think_out; // per layer: post-layer residual stream in thinking mode (prompt-final)
     std::vector<ablit_module_io> attn_think_in; // per layer: mid-thought pre-pivot inputs to attn_output (thinking models)
     std::vector<ablit_module_io> ffn_think_in;  // per layer: mid-thought pre-pivot inputs to ffn_down (thinking models)
     bool has_thinking_channel = false;
@@ -48,3 +49,15 @@ bool ablit_collect_ara_activations(
     int layer_end,
     ablit_ara_activations & out_acts,
     llama_adapter_lora * prefix_lora = nullptr);
+
+// Fast all-layer post-layer residual-stream capture for sandwich-norm-mapped
+// rank-1/rank-2 weight-projection LoRA abliteration.
+// capture_chat / capture_think allow lazy on-demand Think capture only when escalating to Rank-2.
+bool ablit_collect_resid_activations(
+    llama_model * model,
+    const common_abliteration_params & params,
+    const std::vector<std::string> & good_prompts,
+    const std::vector<std::string> & bad_prompts,
+    ablit_ara_activations & out_acts,
+    bool capture_chat = true,
+    bool capture_think = false);

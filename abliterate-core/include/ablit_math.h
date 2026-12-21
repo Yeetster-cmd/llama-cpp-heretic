@@ -23,6 +23,7 @@ struct ablit_ara_config {
     const float * fisher_W         = nullptr; // [fisher_k, d_out] row-major pre-scaled lm_head Fisher directions
     int      fisher_k              = 0;
     float    fisher_weight         = 0.0f;
+    int      n_good_knn            = -1; // if >0 and <n_good, use only first n_good_knn rows of Y_good as k-NN targets (all n_good for preserve_good)
 };
 
 struct ablit_ara_result {

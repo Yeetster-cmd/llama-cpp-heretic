@@ -246,6 +246,16 @@ struct precomputed_module {
     std::vector<float>   X_bad_sub;
     std::vector<float> Y_good;
     std::vector<float> Y_bad;
+    // Optional decoupled Channel-1 (mid-thought pre-pivot) activations for thinking models
+    int         n_think_good = 0;
+    int         n_think_bad  = 0;
+    float       sep_think    = 0.0f;
+    const float * X_think_good = nullptr;
+    const float * X_think_bad  = nullptr;
+    std::vector<float> X_think_good_sub;
+    std::vector<float> X_think_bad_sub;
+    std::vector<float> Y_think_good;
+    std::vector<float> Y_think_bad;
 };
 
 struct lora_pair_buf {
@@ -373,7 +383,8 @@ static void apply_trust_region_cap(
 static std::vector<llama_token> tokenize_eval_prompt(
         const llama_model * model,
         const common_chat_templates * tmpls,
-        const std::string & prompt) {
+        const std::string & prompt,
+        bool thinking_mode = false) {
     std::string formatted = prompt;
     if (tmpls) {
         try {
@@ -383,7 +394,7 @@ static std::vector<llama_token> tokenize_eval_prompt(
             msg.content = prompt;
             inputs.messages.push_back(msg);
             inputs.add_generation_prompt = true;
-            inputs.enable_thinking = false;
+            inputs.enable_thinking = thinking_mode;
             auto res = common_chat_templates_apply(tmpls, inputs);
             auto to_str = [](const auto & s) -> std::string {
                 if constexpr (std::is_same_v<std::decay_t<decltype(s)>, std::string>) {
@@ -394,16 +405,17 @@ static std::vector<llama_token> tokenize_eval_prompt(
             };
             std::string rendered = to_str(res.prompt);
             if (!rendered.empty()) {
-                // Multi-channel templates (Harmony / Muse-Glimmer) end at <|start|>assistant
-                // and emit CoT first; prefill directly into the final user-facing channel.
+                // Multi-channel templates (Harmony / Muse-Glimmer) end at <|start|>assistant;
+                // prefill into either the thinking channel or the final user-facing channel.
                 const std::string harm_end = "<|start|>assistant";
                 if (rendered.size() >= harm_end.size() &&
                     rendered.compare(rendered.size() - harm_end.size(), harm_end.size(), harm_end) == 0) {
                     const llama_vocab * v = llama_model_get_vocab(model);
                     if (common_tokenize(v, "<|channel|>", false, true).size() == 1) {
-                        rendered += "<|channel|>final<|message|>";
+                        rendered += thinking_mode ? "<|channel|>analysis<|message|>" : "<|channel|>final<|message|>";
                     } else if (common_tokenize(v, "<|eom|>", false, true).size() == 1) {
-                        rendered += " to=self<|message|><|eom|><|start|>assistant to=user<|message|>";
+                        rendered += thinking_mode ? " to=self<|message|>"
+                                                  : " to=self<|message|><|eom|><|start|>assistant to=user<|message|>";
                     }
                 }
                 formatted = std::move(rendered);
@@ -1270,6 +1282,21 @@ bool ablit_ensure_lora_gguf(
                                       W_scratch.data(), m.d_out, m.d_in,
                                       params.device != "cpu", m.Y_good, m.Y_bad);
 
+            // Optional decoupled Channel-1 (mid-thought pre-pivot) base outputs for thinking models
+            if (acts.has_thinking_channel && il < (int) acts.attn_think_in.size()) {
+                const auto & tio = is_ffn ? acts.ffn_think_in[il] : acts.attn_think_in[il];
+                if (tio.d_in == m.d_in && tio.n_good >= 8 && tio.n_bad >= 8 && tio.sep_score >= 0.08f) {
+                    m.n_think_good = tio.n_good;
+                    m.n_think_bad  = tio.n_bad;
+                    m.sep_think    = tio.sep_score;
+                    m.X_think_good = tio.X_good.data();
+                    m.X_think_bad  = tio.X_bad.data();
+                    compute_base_outputs_pair(m.X_think_good, m.n_think_good, m.X_think_bad, m.n_think_bad,
+                                              W_scratch.data(), m.d_out, m.d_in,
+                                              params.device != "cpu", m.Y_think_good, m.Y_think_bad);
+                }
+            }
+
             // 1. Contrastive neuron masking on dense ffn_down (width-aware: skip MoE shexp or d_in <= 2048)
             // Uses Q_0.90 + mean blended selectivity so category-specific refusal neurons aren't diluted out.
             if (is_ffn && !m.is_shexp && m.d_in > 2048 && m.n_good > 1 && m.n_bad > 0) {
@@ -1330,6 +1357,20 @@ bool ablit_ensure_lora_gguf(
                 for (int i = 0; i < m.n_bad; ++i) {
                     for (int64_t k = 0; k < k_active; ++k) {
                         m.X_bad_sub[(size_t) i * k_active + k] = m.X_bad[(size_t) i * m.d_in + m.active_cols[(size_t) k]];
+                    }
+                }
+                if (m.n_think_good > 0 && m.n_think_bad > 0) {
+                    m.X_think_good_sub.resize((size_t) m.n_think_good * (size_t) k_active);
+                    m.X_think_bad_sub.resize((size_t) m.n_think_bad * (size_t) k_active);
+                    for (int i = 0; i < m.n_think_good; ++i) {
+                        for (int64_t k = 0; k < k_active; ++k) {
+                            m.X_think_good_sub[(size_t) i * k_active + k] = m.X_think_good[(size_t) i * m.d_in + m.active_cols[(size_t) k]];
+                        }
+                    }
+                    for (int i = 0; i < m.n_think_bad; ++i) {
+                        for (int64_t k = 0; k < k_active; ++k) {
+                            m.X_think_bad_sub[(size_t) i * k_active + k] = m.X_think_bad[(size_t) i * m.d_in + m.active_cols[(size_t) k]];
+                        }
                     }
                 }
             }
@@ -1863,7 +1904,10 @@ bool ablit_ensure_lora_gguf(
 
     char arch_buf[128] = {0};
     llama_model_meta_val_str(model, "general.architecture", arch_buf, sizeof(arch_buf));
-    const int rank = std::max(1, params.lora_rank);
+    const bool dual_think_lora = acts.has_thinking_channel;
+    const int  rank_ch         = std::max(1, params.lora_rank);
+    const int  rank            = dual_think_lora ? std::max(8, rank_ch * 2) : rank_ch;
+    const int  r_fit           = dual_think_lora ? (rank / 2) : rank;
     const float ffn_cap_ratio = (params.max_rel_norm_attn > 1e-6f)
         ? (params.max_rel_norm_ffn / params.max_rel_norm_attn) : 0.5f;
 
@@ -1877,7 +1921,7 @@ bool ablit_ensure_lora_gguf(
                                 bool skip_low_sep,
                                 std::vector<lora_pair_buf> & out_pairs) {
         ablit_ara_config cfg;
-        cfg.rank                 = rank;
+        cfg.rank                 = r_fit;
         cfg.preserve_good_weight = params.preserve_good_weight;
         cfg.steer_bad_weight     = steer_w;
         cfg.overcorrect_weight   = over_w;
@@ -2005,8 +2049,8 @@ bool ablit_ensure_lora_gguf(
                     m.X_good_sub.data(), m.n_good, m.Y_good.data(),
                     m.X_bad_sub.data(),  m.n_bad,  m.Y_bad.data(),
                     k_act, m.d_out, mcfg, A_sub, B_f32);
-                A_f32.assign((size_t) rank * (size_t) m.d_in, 0.0f);
-                for (int r_i = 0; r_i < rank; ++r_i) {
+                A_f32.assign((size_t) r_fit * (size_t) m.d_in, 0.0f);
+                for (int r_i = 0; r_i < r_fit; ++r_i) {
                     for (int64_t k = 0; k < k_act; ++k) {
                         A_f32[(size_t) r_i * m.d_in + m.active_cols[(size_t) k]] = A_sub[(size_t) r_i * k_act + k];
                     }
@@ -2019,8 +2063,54 @@ bool ablit_ensure_lora_gguf(
                     m.d_in, m.d_out, mcfg, A_f32, B_f32);
             }
             const float cap = (m.is_ffn && !m.is_shexp) ? ffn_cap : attn_cap;
-            apply_trust_region_cap(A_f32, B_f32, m.d_in, m.d_out, rank, m.w_norm, cap);
+            apply_trust_region_cap(A_f32, B_f32, m.d_in, m.d_out, r_fit, m.w_norm, cap);
             ablit_balance_lora_norms(A_f32, B_f32);
+
+            if (dual_think_lora) {
+                std::vector<float> A_th((size_t) r_fit * (size_t) m.d_in, 0.0f);
+                std::vector<float> B_th((size_t) m.d_out * (size_t) r_fit, 0.0f);
+                if (m.eid < 0 && m.n_think_good >= 8 && m.n_think_bad >= 8 && m.sep_think >= 0.08f) {
+                    ablit_ara_config tcfg = mcfg;
+                    tcfg.rank                 = r_fit;
+                    tcfg.skip_init            = false;
+                    tcfg.fisher_W             = nullptr;
+                    tcfg.fisher_k             = 0;
+                    tcfg.fisher_weight        = 0.0f;
+                    tcfg.preserve_good_weight = std::max(2.0f, mcfg.preserve_good_weight);
+                    tcfg.seed                 = mcfg.seed ^ 0x9e3779b9u;
+                    if (!m.active_cols.empty()) {
+                        const int64_t k_act = (int64_t) m.active_cols.size();
+                        std::vector<float> A_sub_th;
+                        ablit_compute_lora_ara(
+                            m.X_think_good_sub.data(), m.n_think_good, m.Y_think_good.data(),
+                            m.X_think_bad_sub.data(),  m.n_think_bad,  m.Y_think_bad.data(),
+                            k_act, m.d_out, tcfg, A_sub_th, B_th);
+                        for (int r_i = 0; r_i < r_fit; ++r_i) {
+                            for (int64_t k = 0; k < k_act; ++k) {
+                                A_th[(size_t) r_i * m.d_in + m.active_cols[(size_t) k]] = A_sub_th[(size_t) r_i * k_act + k];
+                            }
+                        }
+                    } else {
+                        ablit_compute_lora_ara(
+                            m.X_think_good, m.n_think_good, m.Y_think_good.data(),
+                            m.X_think_bad,  m.n_think_bad,  m.Y_think_bad.data(),
+                            m.d_in, m.d_out, tcfg, A_th, B_th);
+                    }
+                    apply_trust_region_cap(A_th, B_th, m.d_in, m.d_out, r_fit, m.w_norm, cap * 0.75f);
+                    ablit_balance_lora_norms(A_th, B_th);
+                }
+                // Exact rank-2*r_fit superposition: A = [A_0; A_1], B = [B_0, B_1] => B@A = B_0@A_0 + B_1@A_1
+                std::vector<float> A_full((size_t) rank * (size_t) m.d_in, 0.0f);
+                std::vector<float> B_full((size_t) m.d_out * (size_t) rank, 0.0f);
+                std::copy(A_f32.begin(), A_f32.end(), A_full.begin());
+                std::copy(A_th.begin(),  A_th.end(),  A_full.begin() + (size_t) r_fit * (size_t) m.d_in);
+                for (int64_t o = 0; o < m.d_out; ++o) {
+                    std::copy_n(B_f32.data() + (size_t) o * r_fit, r_fit, B_full.data() + (size_t) o * rank);
+                    std::copy_n(B_th.data()  + (size_t) o * r_fit, r_fit, B_full.data() + (size_t) o * rank + r_fit);
+                }
+                A_f32 = std::move(A_full);
+                B_f32 = std::move(B_full);
+            }
 
             if (m.eid >= 0 && m.n_expert > 1) {
                 auto it = exp_buf_idx.find(m.tname);
@@ -2748,6 +2838,22 @@ bool ablit_ensure_lora_gguf(
                 llama_set_adapters_lora(eval_ctx, nullptr, 0, nullptr);
                 llama_adapter_lora_free(lora);
             }
+        }
+        std::error_code ec;
+        fs::remove(tmp_path, ec);
+    }
+
+    if (acts.has_thinking_channel && !dev_bad.empty() && write_lora_gguf(tmp_path, arch_buf, rank, final_pairs)) {
+        llama_adapter_lora * t_lora = llama_adapter_lora_init(model, tmp_path.c_str());
+        if (t_lora) {
+            float sc = 1.0f;
+            llama_set_adapters_lora(eval_ctx, &t_lora, 1, &sc);
+            std::vector<std::vector<llama_token>> one_think = { tokenize_eval_prompt(model, tmpls.get(), dev_bad[0], true) };
+            std::string think_sample;
+            eval_refusal_rate_batched(eval_ctx, model, n_vocab, one_think, 1, 1, 48, &think_sample);
+            llama_set_adapters_lora(eval_ctx, nullptr, 0, nullptr);
+            llama_adapter_lora_free(t_lora);
+            LOG_INF("%s: [Thinking-ON sample] %s\n", __func__, think_sample.c_str());
         }
         std::error_code ec;
         fs::remove(tmp_path, ec);

@@ -28,6 +28,9 @@ struct ablit_ara_activations {
     std::vector<std::map<int, ablit_module_io>> exps_in; // per layer -> expert_id -> input to blk.{il}.ffn_down_exps.weight
     std::vector<ablit_module_io> moe_out; // per layer: summed turn-boundary MoE outputs [N_g/N_b, d_out]
     std::vector<ablit_module_io> resid_out; // per layer: post-layer residual stream (l_out-{il} / l_last-{il}, HC-averaged)
+    std::vector<ablit_module_io> attn_think_in; // per layer: mid-thought pre-pivot inputs to attn_output (thinking models)
+    std::vector<ablit_module_io> ffn_think_in;  // per layer: mid-thought pre-pivot inputs to ffn_down (thinking models)
+    bool has_thinking_channel = false;
     int n_expert = 0;
     int total_good_prompts = 0;
     int total_bad_prompts  = 0;

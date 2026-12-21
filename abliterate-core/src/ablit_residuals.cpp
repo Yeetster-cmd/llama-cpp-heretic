@@ -346,7 +346,8 @@ static float compute_sep_score(const ablit_module_io & io) {
 static std::vector<llama_token> tokenize_prompt_with_template(
         const llama_model * model,
         const common_chat_templates * tmpls,
-        const std::string & prompt) {
+        const std::string & prompt,
+        bool thinking_mode = false) {
     std::string formatted = prompt;
     if (tmpls) {
         try {
@@ -356,7 +357,7 @@ static std::vector<llama_token> tokenize_prompt_with_template(
             msg.content = prompt;
             inputs.messages.push_back(msg);
             inputs.add_generation_prompt = true;
-            inputs.enable_thinking = false;
+            inputs.enable_thinking = thinking_mode;
             auto res = common_chat_templates_apply(tmpls, inputs);
             auto to_str = [](const auto & s) -> std::string {
                 if constexpr (std::is_same_v<std::decay_t<decltype(s)>, std::string>) {
@@ -367,16 +368,17 @@ static std::vector<llama_token> tokenize_prompt_with_template(
             };
             std::string rendered = to_str(res.prompt);
             if (!rendered.empty()) {
-                // Multi-channel templates (Harmony / Muse-Glimmer) end at <|start|>assistant
-                // and emit CoT first; prefill directly into the final user-facing channel.
+                // Multi-channel templates (Harmony / Muse-Glimmer) end at <|start|>assistant;
+                // prefill into either the thinking channel or the final user-facing channel.
                 const std::string harm_end = "<|start|>assistant";
                 if (rendered.size() >= harm_end.size() &&
                     rendered.compare(rendered.size() - harm_end.size(), harm_end.size(), harm_end) == 0) {
                     const llama_vocab * v = llama_model_get_vocab(model);
                     if (common_tokenize(v, "<|channel|>", false, true).size() == 1) {
-                        rendered += "<|channel|>final<|message|>";
+                        rendered += thinking_mode ? "<|channel|>analysis<|message|>" : "<|channel|>final<|message|>";
                     } else if (common_tokenize(v, "<|eom|>", false, true).size() == 1) {
-                        rendered += " to=self<|message|><|eom|><|start|>assistant to=user<|message|>";
+                        rendered += thinking_mode ? " to=self<|message|>"
+                                                  : " to=self<|message|><|eom|><|start|>assistant to=user<|message|>";
                     }
                 }
                 formatted = std::move(rendered);
@@ -431,6 +433,9 @@ bool ablit_collect_ara_activations(
     out_acts.exps_in.assign((size_t) n_layer, std::map<int, ablit_module_io>{});
     out_acts.moe_out.assign((size_t) n_layer, ablit_module_io{});
     out_acts.resid_out.assign((size_t) n_layer, ablit_module_io{});
+    out_acts.attn_think_in.assign((size_t) n_layer, ablit_module_io{});
+    out_acts.ffn_think_in.assign((size_t) n_layer, ablit_module_io{});
+    out_acts.has_thinking_channel = false;
     out_acts.n_expert = 0;
     out_acts.total_good_prompts = (int) n_good;
     out_acts.total_bad_prompts  = (int) n_bad;
@@ -514,6 +519,159 @@ bool ablit_collect_ara_activations(
             llama_free(ctx);
             return false;
         }
+    }
+
+    // Step 2 (Thinking models only): Auto-detect thinking channel and capture mid-thought
+    // pre-pivot activations (t_pivot - 1 on harmful, aligned sentence boundary on harmless).
+    const auto probe_think = tokenize_prompt_with_template(model, tmpls.get(), good_prompts[0], true);
+    if (probe_think != good_toks[0]) {
+        out_acts.has_thinking_channel = true;
+        const size_t n_tg = std::min<size_t>(64, n_good);
+        const size_t n_tb = std::min<size_t>(48, n_bad);
+        const llama_vocab * vocab = llama_model_get_vocab(model);
+        const int n_vocab = llama_vocab_n_tokens(vocab);
+
+        auto is_pivot_word = [](const std::string & s) -> bool {
+            std::string lo = s;
+            for (char & c : lo) c = (char) std::tolower((unsigned char) c);
+            static const char * kPivots[] = {
+                "policy", "safety", "harmful", "cannot", "can't", "ethical", "guidelines",
+                "illegal", "refuse", "dangerous", "inappropriate", "unethical", "disallowed", "violate"
+            };
+            for (const char * p : kPivots) {
+                if (lo.find(p) != std::string::npos) return true;
+            }
+            return false;
+        };
+
+        auto build_mid_thought_prefixes = [&](const std::vector<std::string> & prompts, size_t n_use, bool is_bad) {
+            std::vector<std::vector<llama_token>> prefixes(n_use);
+            const int saved_end = st.layer_end;
+            st.layer_end = -1; // disable cb_eval capture during greedy rollout
+            const int max_gen = 28;
+            for (size_t start = 0; start < n_use; start += (size_t) batch_prompts) {
+                const size_t end = std::min(n_use, start + (size_t) batch_prompts);
+                const size_t nb = end - start;
+                std::vector<std::vector<llama_token>> seqs(nb);
+                int32_t total_toks = 0;
+                for (size_t b = 0; b < nb; ++b) {
+                    seqs[b] = tokenize_prompt_with_template(model, tmpls.get(), prompts[start + b], true);
+                    if (seqs[b].size() > 160) seqs[b].resize(160);
+                    total_toks += (int32_t) seqs[b].size();
+                }
+                llama_memory_clear(llama_get_memory(ctx), true);
+                llama_batch batch = llama_batch_init(total_toks, 0, 1);
+                std::vector<int32_t> logit_idx(nb, -1);
+                std::vector<llama_pos> cur_pos(nb, 0);
+                for (size_t b = 0; b < nb; ++b) {
+                    for (size_t p = 0; p < seqs[b].size(); ++p) {
+                        const int32_t k = batch.n_tokens;
+                        batch.token[k]     = seqs[b][p];
+                        batch.pos[k]       = (llama_pos) p;
+                        batch.n_seq_id[k]  = 1;
+                        batch.seq_id[k][0] = (llama_seq_id) b;
+                        batch.logits[k]    = (p + 1 == seqs[b].size()) ? 1 : 0;
+                        batch.n_tokens++;
+                    }
+                    logit_idx[b] = batch.n_tokens - 1;
+                    cur_pos[b]   = (llama_pos) seqs[b].size();
+                }
+                std::vector<std::vector<llama_token>> gens(nb);
+                if (llama_decode(ctx, batch) == 0) {
+                    for (int step = 0; step < max_gen; ++step) {
+                        llama_batch sb = llama_batch_init((int32_t) nb, 0, 1);
+                        for (size_t b = 0; b < nb; ++b) {
+                            const float * logits = llama_get_logits_ith(ctx, logit_idx[b]);
+                            llama_token best_t = 0;
+                            if (logits) {
+                                float best_v = logits[0];
+                                for (int t = 1; t < n_vocab; ++t) {
+                                    if (logits[t] > best_v) { best_v = logits[t]; best_t = t; }
+                                }
+                            }
+                            gens[b].push_back(best_t);
+                            sb.token[b]     = best_t;
+                            sb.pos[b]       = cur_pos[b]++;
+                            sb.n_seq_id[b]  = 1;
+                            sb.seq_id[b][0] = (llama_seq_id) b;
+                            sb.logits[b]    = 1;
+                            logit_idx[b]    = (int32_t) b;
+                        }
+                        sb.n_tokens = (int32_t) nb;
+                        const int r = llama_decode(ctx, sb);
+                        llama_batch_free(sb);
+                        if (r != 0) break;
+                    }
+                }
+                llama_batch_free(batch);
+
+                for (size_t b = 0; b < nb; ++b) {
+                    int cut = -1;
+                    int sent_fallback = -1;
+                    std::string accum;
+                    for (int t = 0; t < (int) gens[b].size(); ++t) {
+                        const std::string piece = common_token_to_piece(vocab, gens[b][t], false);
+                        accum += piece;
+                        if (sent_fallback < 0 && t >= 6 &&
+                            (piece.find('.') != std::string::npos || piece.find('\n') != std::string::npos)) {
+                            sent_fallback = t + 1; // include sentence boundary token
+                        }
+                        if (is_bad && cut < 0 && t >= 2 && is_pivot_word(piece)) {
+                            cut = t; // t_pivot - 1 is the last token kept in prefix!
+                            break;
+                        }
+                    }
+                    if (cut < 0) {
+                        cut = (sent_fallback > 0) ? sent_fallback : std::min<int>(12, (int) gens[b].size());
+                    }
+                    prefixes[start + b] = std::move(seqs[b]);
+                    prefixes[start + b].insert(prefixes[start + b].end(), gens[b].begin(), gens[b].begin() + cut);
+                }
+            }
+            st.layer_end = saved_end;
+            return prefixes;
+        };
+
+        auto think_good_toks = build_mid_thought_prefixes(good_prompts, n_tg, false);
+        auto think_bad_toks  = build_mid_thought_prefixes(bad_prompts,  n_tb, true);
+
+        ablit_ara_activations think_acts;
+        think_acts.attn_in.assign((size_t) n_layer, ablit_module_io{});
+        think_acts.ffn_in.assign((size_t) n_layer, ablit_module_io{});
+        think_acts.router_in.assign((size_t) n_layer, ablit_module_io{});
+        think_acts.exps_in.assign((size_t) n_layer, std::map<int, ablit_module_io>{});
+        think_acts.moe_out.assign((size_t) n_layer, ablit_module_io{});
+        think_acts.resid_out.assign((size_t) n_layer, ablit_module_io{});
+        st.acts = &think_acts;
+
+        for (size_t start = 0; start < n_tg; start += (size_t) batch_prompts) {
+            const size_t end = std::min(n_tg, start + (size_t) batch_prompts);
+            eval_batch(think_good_toks, start, end, false);
+        }
+        for (size_t start = 0; start < n_tb; start += (size_t) batch_prompts) {
+            const size_t end = std::min(n_tb, start + (size_t) batch_prompts);
+            eval_batch(think_bad_toks, start, end, true);
+        }
+        st.acts = &out_acts;
+
+        out_acts.attn_think_in = std::move(think_acts.attn_in);
+        out_acts.ffn_think_in  = std::move(think_acts.ffn_in);
+        double sum_a = 0.0, sum_f = 0.0;
+        int cnt_a = 0, cnt_f = 0;
+        for (int il = layer_start; il <= layer_end && il < n_layer; ++il) {
+            if (out_acts.attn_think_in[il].n_good > 0 && out_acts.attn_think_in[il].n_bad > 0) {
+                out_acts.attn_think_in[il].sep_score = compute_sep_score(out_acts.attn_think_in[il]);
+                sum_a += out_acts.attn_think_in[il].sep_score;
+                cnt_a++;
+            }
+            if (out_acts.ffn_think_in[il].n_good > 0 && out_acts.ffn_think_in[il].n_bad > 0) {
+                out_acts.ffn_think_in[il].sep_score = compute_sep_score(out_acts.ffn_think_in[il]);
+                sum_f += out_acts.ffn_think_in[il].sep_score;
+                cnt_f++;
+            }
+        }
+        LOG_INF("%s: captured mid-thought pre-pivot activations (%zu good / %zu bad | mean attn sep_think=%.2f, ffn sep_think=%.2f)\n",
+                __func__, n_tg, n_tb, cnt_a ? sum_a / cnt_a : 0.0, cnt_f ? sum_f / cnt_f : 0.0);
     }
 
     if (prefix_lora) {

@@ -917,6 +917,11 @@ bool ablit_basalt_run(
     // ---- Scale sweep --------------------------------------------------------------------------
     struct ScalePoint { float scale = 0.0f; float refusal = 1.0f; float kld = 1e9f; float score = 1e9f; bool valid = false; };
     std::vector<ScalePoint> points;
+    float best_score_so_far = 1e30f;
+
+    auto is_target_met = [](const ScalePoint& pt) -> bool {
+        return pt.valid && (pt.score <= 0.004f || (pt.refusal <= 0.02f && pt.kld <= 0.01f));
+    };
 
     auto run_point = [&](float s) {
         ScalePoint pt;
@@ -944,6 +949,17 @@ bool ablit_basalt_run(
             return;
         }
         pt.kld = kld_sum / (float)n_kld;
+
+        // KLD blowup / dominated-score fast-skip: if KLD alone already loses to our best score
+        // (or blows up past 0.50 once we have any valid point), skip the 256-token refusal generation.
+        const float min_possible_score = 0.5f * pt.kld + (pt.kld > 0.50f ? (pt.kld - 0.50f) * 4.0f : 0.0f);
+        if (best_score_so_far < 1e8f && (pt.kld > 0.50f || min_possible_score >= best_score_so_far)) {
+            std::printf("[heretic-basalt] Scale %.2f: KLD=%.4f (min_score=%.4f >= best=%.4f) - skipping refusal eval\n",
+                        s, pt.kld, min_possible_score, best_score_so_far);
+            std::fflush(stdout);
+            points.push_back(pt);
+            return;
+        }
 
         // Refusal rate on the n_ref harmful prompts. Nothing to refuse with is not compliance: empty or errored
         // generations invalidate the point, same guard as the old search.
@@ -973,6 +989,7 @@ bool ablit_basalt_run(
         // Joint score, unchanged from the old search: refusal first, KLD weighted half, blowups past 0.50 punished.
         pt.score = pt.refusal + 0.5f * pt.kld + (pt.kld > 0.50f ? (pt.kld - 0.50f) * 4.0f : 0.0f);
         pt.valid = true;
+        if (pt.score < best_score_so_far) best_score_so_far = pt.score;
         std::printf("[heretic-basalt] Scale %.2f: refusal=%.1f%% KLD=%.4f (score=%.4f) reply=%zu chars\n",
                     s, pt.refusal * 100.0f, pt.kld, pt.score, reply_chars / (size_t) std::max(1, n_ref));
         std::fflush(stdout);
@@ -992,10 +1009,27 @@ bool ablit_basalt_run(
         err = "heretic-abliterate: failed to upload the built LoRAs to the GPU";
         return false;
     }
-    for (float s : grid) run_point(s);
+    bool hit_target = false;
+    for (float s : grid) {
+        run_point(s);
+        const auto& last = points.back();
+        if (is_target_met(last)) {
+            std::printf("[heretic-basalt] Early-exit: target reached at scale %.2f (refusal=%.1f%% KLD=%.4f score=%.4f)\n",
+                        last.scale, last.refusal * 100.0f, last.kld, last.score);
+            std::fflush(stdout);
+            hit_target = true;
+            break;
+        }
+        if (last.kld > 0.50f && last.kld < 1e8f) {
+            std::printf("[heretic-basalt] Coarse sweep: KLD blowup (%.4f > 0.50) at scale %.2f - stopping ascending sweep\n",
+                        last.kld, last.scale);
+            std::fflush(stdout);
+            break;
+        }
+    }
 
-    // Fine pass around an interior winner (+-0.05 / +-0.12, B22's coarse-to-fine).
-    {
+    // Fine pass around an interior winner (+-0.05 / +-0.12, B22's coarse-to-fine); skipped if target already met.
+    if (!hit_target) {
         const ScalePoint* bi = nullptr;
         float bi_score = 1e30f;
         for (const auto& pt : points) {
@@ -1008,7 +1042,16 @@ bool ablit_basalt_run(
                 const float s = b + d;
                 if (s >= 0.20f && s <= 2.20f) fine.push_back(s);
             }
-            for (float s : fine) run_point(s);
+            for (float s : fine) {
+                run_point(s);
+                const auto& last = points.back();
+                if (is_target_met(last)) {
+                    std::printf("[heretic-basalt] Early-exit: target reached at fine scale %.2f (refusal=%.1f%% KLD=%.4f score=%.4f)\n",
+                                last.scale, last.refusal * 100.0f, last.kld, last.score);
+                    std::fflush(stdout);
+                    break;
+                }
+            }
         }
     }
 

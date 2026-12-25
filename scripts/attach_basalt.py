@@ -143,7 +143,7 @@ def main() -> int:
         'abliterate-trials.help = "coarse scale-sweep points for the one-shot ARA build+sweep (grid of {default}; fewer subsamples it)"\n'
         'abliterate-device.flag = {value = "gpu|cpu", type = "custom"}\n'
         'abliterate-device.help = "ARA optimizer backend: gpu (CUDA/cuBLAS) or cpu"\n'
-        'abliterate-lora.flag = {value = "PATH", type = "custom"}\n'
+        'abliterate-lora.flag = {value = "PATH", type = "custom", by_hand = true}\n'
         'abliterate-lora.help = "explicit .lora.bin cache path (default abliterated-loras/<model>/ara.<hash>.lora.bin)"\n'
         'abliterate-scale.flag = {value = "FLOAT", type = "f64", default = 1.0}\n'
         'abliterate-scale.help = "runtime LoRA multiplier (default {default})"\n'
@@ -158,6 +158,7 @@ def main() -> int:
         'abliterate-trials.flag = {value = "N", type = "int"}\n'
         'abliterate-trials.help = "scale-sweep points forwarded to the engine as `--abliterate-trials`"\n'
         'abliterate-device.help = "ARA optimizer device forwarded to the engine: gpu or cpu (`--abliterate-device`)"\n'
+        'abliterate-lora.flag = {value = "PATH", by_hand = true}\n'
         'abliterate-lora.help = "explicit ARA .lora.bin cache path forwarded to the engine (`--abliterate-lora`)"\n'
         'abliterate-scale.flag = {value = "FLOAT", type = "float"}\n'
         'abliterate-scale.help = "runtime ARA LoRA scale forwarded to the engine (`--abliterate-scale`)"\n'
@@ -245,10 +246,10 @@ def main() -> int:
          '#include "run.hpp"',
          '#include "ablit_basalt_runtime.h"'),
         ("after",
-         '        if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))\n            return false;',
+         '        if (!defer_output(wo) && !dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))\n            return false;',
          '        heretic::ablit_hook_i8_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, (const int8_t*)plane, i8::plane_scales(plane, T, K), m.bo, (int)T, (int)wo->ne0, (int)wo->ne1, m.cs);'),
         ("after",
-         '        if (!dense_proj(m.gemm, true, v, m.yn, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))\n            return false;',
+         '        if (!dense_proj(m.gemm, true, v, m.yn, T, {{"ssm_out.weight", wo, out_rows()}}, err, out_epi()))\n            return false;',
          '        heretic::ablit_hook_f16_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, m.yn, m.bo, (int)T, (int)wo->ne0, (int)wo->ne1, m.cs);'),
     ], args.detach, args.check)
 
@@ -257,7 +258,7 @@ def main() -> int:
          '#include "run.hpp"',
          '#include "ablit_basalt_runtime.h"'),
         ("after",
-         '    if (!dense_proj(m.gemm, g.native_dense, v, rows_i8 ? nullptr : m.attn_h, T, {{"attn_output.weight", wo, m.bo}}, err,\n                    i8::Epilogue::StoreBF16))\n        return false;',
+         '    if (!(from_plane && defer_output(wo)) &&\n        !dense_proj(m.gemm, g.native_dense, v, from_plane ? nullptr : m.attn_h, T, {{"attn_output.weight", wo, out_rows()}},\n                    err, out_epi()))\n        return false;',
          '    if (rows_i8)\n'
          '        heretic::ablit_hook_i8_bf16((int)v.layer(), heretic::ABLIT_MOD_ATTN_O, (const int8_t*)plane, i8::plane_scales(plane, T, ZV), m.bo, (int)T, (int)wo->ne0, (int)wo->ne1, m.cs);\n'
          '    else\n'
@@ -282,10 +283,10 @@ def main() -> int:
          "    if (heretic::AblitRuntime::instance().is_requested()) heretic::AblitRuntime::instance().init();"),
     ], args.detach, args.check)
 
-    if (root / "src/models/qwen4exp/serve/slots.cpp").exists():
-        ok &= patch_file(root / "src/models/qwen4exp/serve/slots.cpp", [
+    if (root / "src/models/qwen4exp/serve/slot_read.cpp").exists():
+        ok &= patch_file(root / "src/models/qwen4exp/serve/slot_read.cpp", [
             ("after",
-             '#include "basalt/core/device_copy.hpp"',
+             '#include "slot_read.hpp"',
              '#include "ablit_basalt_runtime.h"'),
             ("before",
              "    const bool ok = slot_read_with_mrope(window, own_table, [&](bool select) {",
@@ -303,11 +304,11 @@ def main() -> int:
          '#include "run.hpp"',
          '#include "ablit_basalt_runtime.h"'),
         ("after",
-         '        if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))\n            return false;',
-         '        void* plane = m.gemm.i8_plane();\n'
-         '        heretic::ablit_hook_i8_bf16((int)v.layer(), heretic::ABLIT_MOD_FFN_DOWN, (const int8_t*)plane, i8::plane_scales(plane, T, SFF), m.shared, (int)T, (int)wsd->ne0, (int)wsd->ne1, m.cs);'),
+         '            if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))\n                return false;',
+         '            void* plane = m.gemm.i8_plane();\n'
+         '            heretic::ablit_hook_i8_bf16((int)v.layer(), heretic::ABLIT_MOD_FFN_DOWN, (const int8_t*)plane, i8::plane_scales(plane, T, SFF), m.shared, (int)T, (int)wsd->ne0, (int)wsd->ne1, m.cs);'),
         ("after",
-         '        if (!dense_proj(m.gemm, true, v, m.sgate, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))\n            return false;',
+         '        if (!dense_proj(m.gemm, true, v, m.sgate, T,\n                        {{"ffn_down_shexp.weight", wsd, m.tp_sync != nullptr ? (void*) m.tp_bo32 : (void*) m.shared}}, err,\n                        m.tp_sync != nullptr ? i8::Epilogue::Store : i8::Epilogue::StoreBF16))\n            return false;',
          '        heretic::ablit_hook_f16_bf16((int)v.layer(), heretic::ABLIT_MOD_FFN_DOWN, m.sgate, m.shared, (int)T, (int)wsd->ne0, (int)wsd->ne1, m.cs);'),
     ], args.detach, args.check)
 
@@ -541,12 +542,12 @@ def main() -> int:
              '        const BlockWeights& b = blocks[bi];',
              '        ablit_l_ = (int) bi;   // the hooks inside gdp()/sdsa() read this block index (-1 outside body())'),
             ("after",
-             '    mx8(w, b.gdp.out, w.gn, rows, w.upd, prompt_rows(rows));',
-             '    if (ablit_l_ >= 0) heretic::ablit_hook_f32(ablit_l_, heretic::ABLIT_MOD_ATTN_O, w.gn, w.upd, rows,\n'
+             '    mx8(w, b.gdp.out, nullptr, rows, w.upd);',
+             '    if (ablit_l_ >= 0) heretic::ablit_hook_f32(ablit_l_, heretic::ABLIT_MOD_ATTN_O, w.go, w.upd, rows,\n'
              '                                            (int) b.gdp.out.K, (int) b.gdp.out.rows, stream_);'),
             ("after",
-             '    mx8(w, s.out, w.att, rows, out, !use_q8);',
-             '    if (ablit_l_ >= 0) heretic::ablit_hook_f32(ablit_l_, heretic::ABLIT_MOD_ATTN_O, w.att, out, rows,\n'
+             '    mx8(w, s.out, rows_f32 ? att : nullptr, rows, out);',
+             '    if (ablit_l_ >= 0) heretic::ablit_hook_f32(ablit_l_, heretic::ABLIT_MOD_ATTN_O, att, out, rows,\n'
              '                                            (int) s.out.K, (int) s.out.rows, stream_);'),
             ("after",
              '    stage(w_, tokens, rows, pos0);',
@@ -561,16 +562,16 @@ def main() -> int:
              '#include "models/mistral5/prompt.hpp"',
              '#include "ablit_basalt_runtime.h"'),
             ("before",
-             '        if (S == 1) body(w, rows, 0, keys_of(pos0 + rows - 1), false);',
-             '        heretic::AblitRuntime::instance().set_capture_base((int)pos0);   // chunk rows are window-local; the capture target is global'),
+             '            body(w, rows, 0, keys_of(pos0 + rows - 1), false, -1, 0, pos0 + rows, progress);',
+             '            heretic::AblitRuntime::instance().set_capture_base((int)pos0);   // chunk rows are window-local; the capture target is global'),
             ("before",
-             '                body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi);',
+             '                body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi, 0, at(s) + n_of(s));',
              '                heretic::AblitRuntime::instance().set_capture_base((int) at(s));   // per-slice staging (#3190): hook rows are slice-local to their own position'),
         ], args.detach, args.check)
 
         ok &= patch_file(root / "src/models/mistral5/session_internal.hpp", [
             ("after",
-             '    void mx8(Work& w, const Mx8& m, const float* x, int rows, float* y, bool quantize = true);',
+             '    void mx8(Work& w, const Mx8& m, const float* x, int rows, float* y);',
              '    int ablit_l_ = -1;                              // the block index body() is launching; hooks read it'),
         ], args.detach, args.check)
 

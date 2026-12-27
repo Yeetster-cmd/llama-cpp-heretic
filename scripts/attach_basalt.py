@@ -295,6 +295,7 @@ def main() -> int:
              "        sp.should_stop = nullptr;\n"
              "        read_no_split_ = false;\n"
              "        committed = cap_ok;\n"
+             "        claim_guard.set_keep(cap_ok);\n"
              "        return cap_ok ? 0 : 1;\n"
              "    }"),
         ], args.detach, args.check)

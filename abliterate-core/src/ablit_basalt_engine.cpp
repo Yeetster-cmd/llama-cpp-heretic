@@ -310,7 +310,7 @@ bool eval_prompt_logits(basalt::model::ModelSession& session,
         pr.tokens = tokens.data();
         pr.n_tokens = n - 1;
         pr.pos = 0;
-        pr.total_tokens = n;
+        pr.total_tokens = n - 1;
         auto res = session.prefill_chunk(pr);
         if (!res.ok()) {
             err = res.message;
@@ -661,8 +661,10 @@ bool ablit_basalt_run(
             // Capture activations on the last prompt token via prefill_chunk (never CUDA-graph-captured)
             const int n = (int)toks[i].size();
             rt.begin_capture(n - 1);
+            std::vector<int32_t> padded = toks[i];
+            padded.push_back(0); // sentinel for Basalt slot_read/draft_kv reading ids[pos + total_tokens]
             basalt::model::PrefillRequest pr;
-            pr.tokens = toks[i].data();
+            pr.tokens = padded.data();
             pr.n_tokens = n;
             pr.pos = 0;
             pr.total_tokens = n;
@@ -733,12 +735,18 @@ bool ablit_basalt_run(
                 if (target_row >= (int)full.size()) continue;
                 if (reset_session) reset_session();
                 rt.begin_capture(target_row);
+                std::vector<int32_t> full_padded = full;
+                full_padded.push_back(0); // sentinel for Basalt slot_read/draft_kv reading ids[pos + total_tokens]
                 basalt::model::PrefillRequest pr;
-                pr.tokens = full.data();
+                pr.tokens = full_padded.data();
                 pr.n_tokens = (int)full.size();
                 pr.pos = 0;
                 pr.total_tokens = (int)full.size();
                 auto pres = session.prefill_chunk(pr);
+                if (!pres.ok()) {
+                    std::fprintf(stderr, "[heretic-basalt] mid-continuation prefill failed: %s\n", pres.message.c_str());
+                    std::fflush(stderr);
+                }
                 rt.end_capture();
                 session.end_prompt();
                 if (!pres.ok()) continue;

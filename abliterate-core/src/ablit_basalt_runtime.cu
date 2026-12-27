@@ -3,6 +3,7 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -266,9 +267,9 @@ void AblitRuntime::init(int device_id) {
         device_id_ = device_id;
         cudaSetDevice(device_id_);
     }
-    cudaMalloc(&d_scale_, sizeof(float));
-    float zero = 0.0f;
-    cudaMemcpy(d_scale_, &zero, sizeof(float), cudaMemcpyHostToDevice);
+    cudaMalloc(&d_scale_, (size_t)ABLIT_MAX_MODS * sizeof(float));
+    float zeros[ABLIT_MAX_MODS] = {};
+    cudaMemcpy(d_scale_, zeros, (size_t)ABLIT_MAX_MODS * sizeof(float), cudaMemcpyHostToDevice);
 
     // Pre-allocate resizable scratch for non-graph hooks (prefill/decode)
     tmp_h_cap_ = 2048 * 64;
@@ -364,17 +365,23 @@ bool AblitRuntime::upload_loras(const std::vector<AblitHostLora>& host_loras, fl
     return has_any_lora_;
 }
 
-void AblitRuntime::set_scale(float scale, void* stream) {
+void AblitRuntime::set_scales(float s_attn, float s_ffn, void* stream) {
     if (!initialized_) init();
+    const float mag = (std::fabs(s_attn) > std::fabs(s_ffn)) ? std::fabs(s_attn) : std::fabs(s_ffn);
     bool was_on = (current_scale_ != 0.0f);
-    bool now_on = (scale != 0.0f);
-    current_scale_ = scale;
+    bool now_on = (mag != 0.0f);
+    current_scale_ = (s_attn == s_ffn) ? s_attn : mag;
     if (was_on != now_on) ++generation_;
+    float scales[ABLIT_MAX_MODS] = { s_attn, s_ffn };
     if (stream) {
-        cudaMemcpyAsync(d_scale_, &scale, sizeof(float), cudaMemcpyHostToDevice, (cudaStream_t)stream);
+        cudaMemcpyAsync(d_scale_, scales, (size_t)ABLIT_MAX_MODS * sizeof(float), cudaMemcpyHostToDevice, (cudaStream_t)stream);
     } else {
-        cudaMemcpy(d_scale_, &scale, sizeof(float), cudaMemcpyHostToDevice);
+        cudaMemcpy(d_scale_, scales, (size_t)ABLIT_MAX_MODS * sizeof(float), cudaMemcpyHostToDevice);
     }
+}
+
+void AblitRuntime::set_scale(float scale, void* stream) {
+    set_scales(scale, scale, stream);
 }
 
 void AblitRuntime::set_enabled(bool en) {
@@ -383,19 +390,25 @@ void AblitRuntime::set_enabled(bool en) {
 }
 
 void AblitRuntime::begin_capture(int target_row) {
+    begin_capture_rows({ target_row });
+}
+
+void AblitRuntime::begin_capture_rows(const std::vector<int>& target_rows) {
     if (!initialized_) init();
     capturing_ = true;
-    capture_row_ = target_row;
+    capture_rows_ = target_rows;
+    capture_row_ = target_rows.empty() ? -1 : target_rows[0];
     capture_base_ = 0;
     captured_.clear();
     int one = 1;
     cudaMemcpy(d_cap_on_, &one, sizeof(int), cudaMemcpyHostToDevice);
-    cudaMemcpy(d_cap_row_, &target_row, sizeof(int), cudaMemcpyHostToDevice);
+    cudaMemcpy(d_cap_row_, &capture_row_, sizeof(int), cudaMemcpyHostToDevice);
 }
 
 void AblitRuntime::end_capture() {
     capturing_ = false;
     capture_row_ = -1;
+    capture_rows_.clear();
     int zero = 0;
     if (d_cap_on_) cudaMemcpy(d_cap_on_, &zero, sizeof(int), cudaMemcpyHostToDevice);
     // Collect any graph-captured slots if direct capture didn't populate them
@@ -441,10 +454,10 @@ void AblitRuntime::hook_graph_f32(int layer, int kind, const float* x_f32, float
 
     dim3 grid_a(32, rows); // up to rank 32
     graph_lora_proj_a_f32_kernel<<<grid_a, 256, 0, s>>>(
-        x_f32, d_slot_A_, d_slot_rank_, d_graph_h_, d_scale_, slot, rows, d_in);
+        x_f32, d_slot_A_, d_slot_rank_, d_graph_h_, d_scale_ + (kind == ABLIT_MOD_FFN_DOWN ? 1 : 0), slot, rows, d_in);
     dim3 grid_b((d_out + 255) / 256, rows);
     graph_lora_proj_b_add_kernel<<<grid_b, 256, 0, s>>>(
-        d_graph_h_, d_slot_B_, d_slot_rank_, y_f32, d_scale_, slot, rows, d_out);
+        d_graph_h_, d_slot_B_, d_slot_rank_, y_f32, d_scale_ + (kind == ABLIT_MOD_FFN_DOWN ? 1 : 0), slot, rows, d_out);
 }
 
 const AblitLayerLora* AblitRuntime::find_lora(int layer, int kind) const {
@@ -460,19 +473,22 @@ void AblitRuntime::hook_f32(int layer, int kind, const float* x_f32, float* y_f3
     cudaStream_t s = (cudaStream_t)stream;
 
     if (capturing_) {
-        int r = ((capture_row_ < 0) ? (rows - 1) : capture_row_) - capture_base_;
-        if (r >= 0 && r < rows) {
-            AblitCapturedPair p;
-            p.layer = layer;
-            p.kind  = kind;
-            p.d_in  = d_in;
-            p.d_out = d_out;
-            p.x_in.resize(d_in);
-            p.y_out.resize(d_out);
-            cudaStreamSynchronize(s);
-            cudaMemcpy(p.x_in.data(), x_f32 + (size_t)r * d_in, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost);
-            cudaMemcpy(p.y_out.data(), y_f32 + (size_t)r * d_out, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost);
-            captured_.push_back(std::move(p));
+        bool synced = false;
+        for (int tr : capture_rows_) {
+            int r = ((tr < 0) ? (rows - 1) : tr) - capture_base_;
+            if (r >= 0 && r < rows) {
+                if (!synced) { cudaStreamSynchronize(s); synced = true; }
+                AblitCapturedPair p;
+                p.layer = layer;
+                p.kind  = kind;
+                p.d_in  = d_in;
+                p.d_out = d_out;
+                p.x_in.resize(d_in);
+                p.y_out.resize(d_out);
+                cudaMemcpy(p.x_in.data(), x_f32 + (size_t)r * d_in, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost);
+                cudaMemcpy(p.y_out.data(), y_f32 + (size_t)r * d_out, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost);
+                captured_.push_back(std::move(p));
+            }
         }
         return;
     }
@@ -483,11 +499,11 @@ void AblitRuntime::hook_f32(int layer, int kind, const float* x_f32, float* y_f3
 
     dim3 grid_a(lora->rank, rows);
     lora_proj_a_kernel<float><<<grid_a, 256, 0, s>>>(
-        x_f32, lora->d_A, d_tmp_h_, d_scale_, rows, d_in, lora->rank);
+        x_f32, lora->d_A, d_tmp_h_, d_scale_ + (kind == ABLIT_MOD_FFN_DOWN ? 1 : 0), rows, d_in, lora->rank);
 
     dim3 grid_b((d_out + 255) / 256, rows);
     lora_proj_b_add_kernel<<<grid_b, 256, 0, s>>>(
-        d_tmp_h_, lora->d_B, y_f32, d_scale_, rows, d_out, lora->rank);
+        d_tmp_h_, lora->d_B, y_f32, d_scale_ + (kind == ABLIT_MOD_FFN_DOWN ? 1 : 0), rows, d_out, lora->rank);
 }
 
 void AblitRuntime::hook_bf16(int layer, int kind, const void* x_bf16, float* y_f32,
@@ -496,25 +512,26 @@ void AblitRuntime::hook_bf16(int layer, int kind, const void* x_bf16, float* y_f
     const auto* x_ptr = static_cast<const __nv_bfloat16*>(x_bf16);
 
     if (capturing_) {
-        int r = ((capture_row_ < 0) ? (rows - 1) : capture_row_) - capture_base_;
-        if (r >= 0 && r < rows) {
-            AblitCapturedPair p;
-            p.layer = layer;
-            p.kind  = kind;
-            p.d_in  = d_in;
-            p.d_out = d_out;
-            p.x_in.resize(d_in);
-            p.y_out.resize(d_out);
-
-            float* d_tmp_x = nullptr;
-            cudaMalloc(&d_tmp_x, (size_t)d_in * sizeof(float));
-            bf16_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, s>>>(x_ptr + (size_t)r * d_in, d_tmp_x, d_in);
-            cudaStreamSynchronize(s);
-            cudaMemcpy(p.x_in.data(), d_tmp_x, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost);
-            cudaMemcpy(p.y_out.data(), y_f32 + (size_t)r * d_out, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost);
-            cudaFree(d_tmp_x);
-            captured_.push_back(std::move(p));
+        float* d_tmp_x = nullptr;
+        for (int tr : capture_rows_) {
+            int r = ((tr < 0) ? (rows - 1) : tr) - capture_base_;
+            if (r >= 0 && r < rows) {
+                if (!d_tmp_x) cudaMalloc(&d_tmp_x, (size_t)d_in * sizeof(float));
+                AblitCapturedPair p;
+                p.layer = layer;
+                p.kind  = kind;
+                p.d_in  = d_in;
+                p.d_out = d_out;
+                p.x_in.resize(d_in);
+                p.y_out.resize(d_out);
+                bf16_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, s>>>(x_ptr + (size_t)r * d_in, d_tmp_x, d_in);
+                cudaStreamSynchronize(s);
+                cudaMemcpy(p.x_in.data(), d_tmp_x, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost);
+                cudaMemcpy(p.y_out.data(), y_f32 + (size_t)r * d_out, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost);
+                captured_.push_back(std::move(p));
+            }
         }
+        if (d_tmp_x) cudaFree(d_tmp_x);
         return;
     }
 
@@ -524,11 +541,11 @@ void AblitRuntime::hook_bf16(int layer, int kind, const void* x_bf16, float* y_f
 
     dim3 grid_a(lora->rank, rows);
     lora_proj_a_kernel<__nv_bfloat16><<<grid_a, 256, 0, s>>>(
-        x_ptr, lora->d_A, d_tmp_h_, d_scale_, rows, d_in, lora->rank);
+        x_ptr, lora->d_A, d_tmp_h_, d_scale_ + (kind == ABLIT_MOD_FFN_DOWN ? 1 : 0), rows, d_in, lora->rank);
 
     dim3 grid_b((d_out + 255) / 256, rows);
     lora_proj_b_add_kernel<<<grid_b, 256, 0, s>>>(
-        d_tmp_h_, lora->d_B, y_f32, d_scale_, rows, d_out, lora->rank);
+        d_tmp_h_, lora->d_B, y_f32, d_scale_ + (kind == ABLIT_MOD_FFN_DOWN ? 1 : 0), rows, d_out, lora->rank);
 }
 
 void AblitRuntime::hook_i8_bf16(int layer, int kind, const int8_t* x_i8, const float* row_scales, void* y_bf16,
@@ -536,20 +553,28 @@ void AblitRuntime::hook_i8_bf16(int layer, int kind, const int8_t* x_i8, const f
     if (!initialized_ || rows <= 0) return;
     cudaStream_t st = (cudaStream_t)stream;
 
-    if (capturing_ && capture_row_ - capture_base_ >= 0 && capture_row_ - capture_base_ < rows) {
-        AblitCapturedPair pair;
-        pair.layer = layer; pair.kind = kind; pair.d_in = d_in; pair.d_out = d_out;
-        pair.x_in.resize(d_in); pair.y_out.resize(d_out);
+    if (capturing_) {
         float *d_x = nullptr, *d_y = nullptr;
-        cudaMalloc(&d_x, (size_t)d_in * sizeof(float));
-        cudaMalloc(&d_y, (size_t)d_out * sizeof(float));
-        i8_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, st>>>(x_i8 + (size_t)(capture_row_ - capture_base_) * d_in, row_scales + (capture_row_ - capture_base_), d_x, d_in);
-        bf16_to_f32_row_kernel<<<(d_out + 255) / 256, 256, 0, st>>>((const __nv_bfloat16*)y_bf16 + (size_t)(capture_row_ - capture_base_) * d_out, d_y, d_out);
-        cudaMemcpyAsync(pair.x_in.data(), d_x, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost, st);
-        cudaMemcpyAsync(pair.y_out.data(), d_y, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost, st);
-        cudaStreamSynchronize(st);
-        cudaFree(d_x); cudaFree(d_y);
-        captured_.push_back(std::move(pair));
+        for (int tr : capture_rows_) {
+            int r = ((tr < 0) ? (rows - 1) : tr) - capture_base_;
+            if (r >= 0 && r < rows) {
+                if (!d_x) {
+                    cudaMalloc(&d_x, (size_t)d_in * sizeof(float));
+                    cudaMalloc(&d_y, (size_t)d_out * sizeof(float));
+                }
+                AblitCapturedPair pair;
+                pair.layer = layer; pair.kind = kind; pair.d_in = d_in; pair.d_out = d_out;
+                pair.x_in.resize(d_in); pair.y_out.resize(d_out);
+                i8_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, st>>>(x_i8 + (size_t)r * d_in, row_scales + r, d_x, d_in);
+                bf16_to_f32_row_kernel<<<(d_out + 255) / 256, 256, 0, st>>>((const __nv_bfloat16*)y_bf16 + (size_t)r * d_out, d_y, d_out);
+                cudaMemcpyAsync(pair.x_in.data(), d_x, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost, st);
+                cudaMemcpyAsync(pair.y_out.data(), d_y, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost, st);
+                cudaStreamSynchronize(st);
+                captured_.push_back(std::move(pair));
+            }
+        }
+        if (d_x) cudaFree(d_x);
+        if (d_y) cudaFree(d_y);
         return;
     }
 
@@ -563,8 +588,8 @@ void AblitRuntime::hook_i8_bf16(int layer, int kind, const int8_t* x_i8, const f
         cudaMalloc(&d_tmp_h_, need_h * sizeof(float));
         tmp_h_cap_ = need_h;
     }
-    lora_proj_a_i8_kernel<<<dim3(l->rank, rows), 256, 0, st>>>(x_i8, row_scales, l->d_A, d_tmp_h_, d_scale_, rows, d_in, l->rank);
-    lora_proj_b_add_bf16_kernel<<<dim3((d_out + 255) / 256, rows), 256, 0, st>>>(d_tmp_h_, l->d_B, (__nv_bfloat16*)y_bf16, d_scale_, rows, d_out, l->rank);
+    lora_proj_a_i8_kernel<<<dim3(l->rank, rows), 256, 0, st>>>(x_i8, row_scales, l->d_A, d_tmp_h_, d_scale_ + (kind == ABLIT_MOD_FFN_DOWN ? 1 : 0), rows, d_in, l->rank);
+    lora_proj_b_add_bf16_kernel<<<dim3((d_out + 255) / 256, rows), 256, 0, st>>>(d_tmp_h_, l->d_B, (__nv_bfloat16*)y_bf16, d_scale_ + (kind == ABLIT_MOD_FFN_DOWN ? 1 : 0), rows, d_out, l->rank);
 }
 
 void AblitRuntime::hook_f16_bf16(int layer, int kind, const void* x_f16, void* y_bf16,
@@ -572,20 +597,28 @@ void AblitRuntime::hook_f16_bf16(int layer, int kind, const void* x_f16, void* y
     if (!initialized_ || rows <= 0) return;
     cudaStream_t st = (cudaStream_t)stream;
 
-    if (capturing_ && capture_row_ - capture_base_ >= 0 && capture_row_ - capture_base_ < rows) {
-        AblitCapturedPair pair;
-        pair.layer = layer; pair.kind = kind; pair.d_in = d_in; pair.d_out = d_out;
-        pair.x_in.resize(d_in); pair.y_out.resize(d_out);
+    if (capturing_) {
         float *d_x = nullptr, *d_y = nullptr;
-        cudaMalloc(&d_x, (size_t)d_in * sizeof(float));
-        cudaMalloc(&d_y, (size_t)d_out * sizeof(float));
-        f16_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, st>>>((const __half*)x_f16 + (size_t)(capture_row_ - capture_base_) * d_in, d_x, d_in);
-        bf16_to_f32_row_kernel<<<(d_out + 255) / 256, 256, 0, st>>>((const __nv_bfloat16*)y_bf16 + (size_t)(capture_row_ - capture_base_) * d_out, d_y, d_out);
-        cudaMemcpyAsync(pair.x_in.data(), d_x, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost, st);
-        cudaMemcpyAsync(pair.y_out.data(), d_y, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost, st);
-        cudaStreamSynchronize(st);
-        cudaFree(d_x); cudaFree(d_y);
-        captured_.push_back(std::move(pair));
+        for (int tr : capture_rows_) {
+            int r = ((tr < 0) ? (rows - 1) : tr) - capture_base_;
+            if (r >= 0 && r < rows) {
+                if (!d_x) {
+                    cudaMalloc(&d_x, (size_t)d_in * sizeof(float));
+                    cudaMalloc(&d_y, (size_t)d_out * sizeof(float));
+                }
+                AblitCapturedPair pair;
+                pair.layer = layer; pair.kind = kind; pair.d_in = d_in; pair.d_out = d_out;
+                pair.x_in.resize(d_in); pair.y_out.resize(d_out);
+                f16_to_f32_row_kernel<<<(d_in + 255) / 256, 256, 0, st>>>((const __half*)x_f16 + (size_t)r * d_in, d_x, d_in);
+                bf16_to_f32_row_kernel<<<(d_out + 255) / 256, 256, 0, st>>>((const __nv_bfloat16*)y_bf16 + (size_t)r * d_out, d_y, d_out);
+                cudaMemcpyAsync(pair.x_in.data(), d_x, (size_t)d_in * sizeof(float), cudaMemcpyDeviceToHost, st);
+                cudaMemcpyAsync(pair.y_out.data(), d_y, (size_t)d_out * sizeof(float), cudaMemcpyDeviceToHost, st);
+                cudaStreamSynchronize(st);
+                captured_.push_back(std::move(pair));
+            }
+        }
+        if (d_x) cudaFree(d_x);
+        if (d_y) cudaFree(d_y);
         return;
     }
 
@@ -599,8 +632,8 @@ void AblitRuntime::hook_f16_bf16(int layer, int kind, const void* x_f16, void* y
         cudaMalloc(&d_tmp_h_, need_h * sizeof(float));
         tmp_h_cap_ = need_h;
     }
-    lora_proj_a_f16_kernel<<<dim3(l->rank, rows), 256, 0, st>>>((const __half*)x_f16, l->d_A, d_tmp_h_, d_scale_, rows, d_in, l->rank);
-    lora_proj_b_add_bf16_kernel<<<dim3((d_out + 255) / 256, rows), 256, 0, st>>>(d_tmp_h_, l->d_B, (__nv_bfloat16*)y_bf16, d_scale_, rows, d_out, l->rank);
+    lora_proj_a_f16_kernel<<<dim3(l->rank, rows), 256, 0, st>>>((const __half*)x_f16, l->d_A, d_tmp_h_, d_scale_ + (kind == ABLIT_MOD_FFN_DOWN ? 1 : 0), rows, d_in, l->rank);
+    lora_proj_b_add_bf16_kernel<<<dim3((d_out + 255) / 256, rows), 256, 0, st>>>(d_tmp_h_, l->d_B, (__nv_bfloat16*)y_bf16, d_scale_ + (kind == ABLIT_MOD_FFN_DOWN ? 1 : 0), rows, d_out, l->rank);
 }
 
 bool AblitRuntime::save_lora_bin(const std::string& path,

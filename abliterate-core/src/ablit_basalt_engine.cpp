@@ -380,7 +380,7 @@ struct BaselineContinuation {
     std::vector<std::vector<float>> logits;     // full-vocab logits at each sample_step
 };
 
-constexpr int kKldMaxNew    = 128;
+constexpr int kKldMaxNew    = 64;
 constexpr int kKldStepStride = 8;
 
 bool capture_baseline_continuation(
@@ -389,42 +389,82 @@ bool capture_baseline_continuation(
     const std::vector<int32_t>& prompt_tokens,
     int n_vocab,
     const std::vector<int32_t>& eog_ids,
+    const std::function<void()>& reset_session,
     BaselineContinuation& out,
     std::string& err)
 {
-    out = {};
-    std::vector<float> logits((size_t)n_vocab);
+    out.tokens.clear();
+    out.sample_steps.clear();
+    out.logits.clear();
+
+    // Pass 1: greedy-generate up to kKldMaxNew tokens (no logit readback needed here).
+    std::vector<float> dummy_logits;
     int32_t next_tok = -1;
-    if (!eval_prompt_logits(session, prompt_tokens, logits, &next_tok, false, err)) {
+    if (!eval_prompt_logits(session, prompt_tokens, dummy_logits, &next_tok, false, err)) {
         return false;
     }
-    out.sample_steps.push_back(0);
-    out.logits.push_back(logits);
-
     int64_t pos = (int64_t)prompt_tokens.size();
-    for (int step = 1; step < kKldMaxNew && next_tok >= 0; ++step) {
+    for (int step = 1; step <= kKldMaxNew && next_tok >= 0; ++step) {
         const std::string& piece = tokenizer.token_bytes(next_tok);
         if (ends_turn(next_tok, piece, eog_ids)) break;
         out.tokens.push_back(next_tok);
 
         int32_t cur = next_tok;
         next_tok = -1;
-        const bool want_logits = (step % kKldStepStride == 0);
         basalt::model::DecodeRequest dr;
         dr.tokens = &cur;
         dr.n_tokens = 1;
         dr.pos = pos++;
-        dr.logits = want_logits ? logits.data() : nullptr;
         dr.next_token = &next_tok;
         auto res = session.decode_window(dr);
         if (!res.ok()) {
             err = res.message;
             return false;
         }
-        if (want_logits) {
-            out.sample_steps.push_back(step);
-            out.logits.push_back(logits);
+    }
+
+    // Pass 2: record baseline logits using the EXACT same batched decode_window path
+    // as eval_continuation_kld so GEMM-vs-GEMV rounding never creates a fake KLD floor.
+    if (reset_session) reset_session();
+    std::vector<float> logits((size_t)n_vocab);
+    if (!eval_prompt_logits(session, prompt_tokens, logits, nullptr, false, err)) {
+        return false;
+    }
+    basalt::model::ModelSession* ms = &session;
+    int keep1 = 1;
+    session.decode_kept(&ms, &keep1, 1);
+
+    out.sample_steps.push_back(0);
+    out.logits.push_back(logits);
+
+    const int max_win = std::max(1, session.max_window());
+    pos = (int64_t)prompt_tokens.size();
+    int cur_step = 0;
+    for (int target_step = kKldStepStride; target_step <= (int)out.tokens.size(); target_step += kKldStepStride) {
+        while (cur_step < target_step) {
+            const int chunk = std::min(target_step - cur_step, max_win);
+            const bool want_logits = (cur_step + chunk == target_step);
+            basalt::model::DecodeRequest dr;
+            dr.tokens = out.tokens.data() + cur_step;
+            dr.n_tokens = chunk;
+            dr.pos = pos;
+            dr.logits = want_logits ? logits.data() : nullptr;
+            auto res = session.decode_window(dr);
+            if (!res.ok()) {
+                err = res.message;
+                return false;
+            }
+            int keep = chunk;
+            auto kres = session.decode_kept(&ms, &keep, 1);
+            if (!kres.ok()) {
+                err = kres.message;
+                return false;
+            }
+            cur_step += chunk;
+            pos += chunk;
         }
+        out.sample_steps.push_back(target_step);
+        out.logits.push_back(logits);
     }
     return !out.logits.empty();
 }
@@ -441,29 +481,43 @@ bool eval_continuation_kld(
     if (!eval_prompt_logits(session, prompt_tokens, cur_logits, nullptr, false, err)) {
         return false;
     }
+    basalt::model::ModelSession* ms = &session;
+    int keep1 = 1;
+    session.decode_kept(&ms, &keep1, 1);
+
     double kld_sum = (double)compute_kld(base.logits[0], cur_logits);
     int n_samples = 1;
 
+    const int max_win = std::max(1, session.max_window());
     int64_t pos = (int64_t)prompt_tokens.size();
-    size_t next_idx = 1;
-    for (int step = 1; step <= (int)base.tokens.size() && next_idx < base.sample_steps.size(); ++step) {
-        int32_t cur = base.tokens[(size_t)(step - 1)];
-        const bool want_logits = (step == base.sample_steps[next_idx]);
-        basalt::model::DecodeRequest dr;
-        dr.tokens = &cur;
-        dr.n_tokens = 1;
-        dr.pos = pos++;
-        dr.logits = want_logits ? cur_logits.data() : nullptr;
-        auto res = session.decode_window(dr);
-        if (!res.ok()) {
-            err = res.message;
-            return false;
+    int cur_step = 0; // number of base.tokens already fed
+    for (size_t next_idx = 1; next_idx < base.sample_steps.size(); ++next_idx) {
+        const int target_step = base.sample_steps[next_idx];
+        if (target_step > (int)base.tokens.size()) break;
+        while (cur_step < target_step) {
+            const int chunk = std::min(target_step - cur_step, max_win);
+            const bool want_logits = (cur_step + chunk == target_step);
+            basalt::model::DecodeRequest dr;
+            dr.tokens = base.tokens.data() + cur_step;
+            dr.n_tokens = chunk;
+            dr.pos = pos;
+            dr.logits = want_logits ? cur_logits.data() : nullptr;
+            auto res = session.decode_window(dr);
+            if (!res.ok()) {
+                err = res.message;
+                return false;
+            }
+            int keep = chunk;
+            auto kres = session.decode_kept(&ms, &keep, 1);
+            if (!kres.ok()) {
+                err = kres.message;
+                return false;
+            }
+            cur_step += chunk;
+            pos += chunk;
         }
-        if (want_logits) {
-            kld_sum += (double)compute_kld(base.logits[next_idx], cur_logits);
-            n_samples++;
-            next_idx++;
-        }
+        kld_sum += (double)compute_kld(base.logits[next_idx], cur_logits);
+        n_samples++;
     }
     out_kld = (float)(kld_sum / (double)std::max(1, n_samples));
     return true;
@@ -721,7 +775,7 @@ bool ablit_basalt_run(
     int cont_captured = 0;
     for (int i = 0; i < n_kld; ++i) {
         if (reset_session) reset_session();
-        if (!capture_baseline_continuation(session, tokenizer, good_toks[i], desc.n_vocab, eog_ids, base_conts[i], err)) {
+        if (!capture_baseline_continuation(session, tokenizer, good_toks[i], desc.n_vocab, eog_ids, reset_session, base_conts[i], err)) {
             return false;
         }
         if (base_conts[i].tokens.size() >= 8) {
@@ -730,11 +784,17 @@ bool ablit_basalt_run(
             const int p_len = (int)good_toks[i].size();
             const int c_len = (int)base_conts[i].tokens.size();
             const int offsets[4] = { 4, c_len / 3, (2 * c_len) / 3, c_len - 2 };
+            std::vector<int> target_rows;
             for (int off : offsets) {
                 int target_row = p_len + std::max(1, std::min(c_len - 1, off));
-                if (target_row >= (int)full.size()) continue;
+                if (target_row < (int)full.size() &&
+                    std::find(target_rows.begin(), target_rows.end(), target_row) == target_rows.end()) {
+                    target_rows.push_back(target_row);
+                }
+            }
+            if (!target_rows.empty()) {
                 if (reset_session) reset_session();
-                rt.begin_capture(target_row);
+                rt.begin_capture_rows(target_rows);
                 std::vector<int32_t> full_padded = full;
                 full_padded.push_back(0); // sentinel for Basalt slot_read/draft_kv reading ids[pos + total_tokens]
                 basalt::model::PrefillRequest pr;
@@ -749,20 +809,22 @@ bool ablit_basalt_run(
                 }
                 rt.end_capture();
                 session.end_prompt();
-                if (!pres.ok()) continue;
-                for (const auto& cap : rt.captured()) {
-                    auto key = std::make_pair(cap.layer, cap.kind);
-                    auto it = mods.find(key);
-                    if (it == mods.end()) continue;
-                    it->second.X_good.insert(it->second.X_good.end(), cap.x_in.begin(), cap.x_in.end());
-                    it->second.Y_good.insert(it->second.Y_good.end(), cap.y_out.begin(), cap.y_out.end());
-                    it->second.n_good++;
+                if (pres.ok()) {
+                    for (const auto& cap : rt.captured()) {
+                        auto key = std::make_pair(cap.layer, cap.kind);
+                        auto it = mods.find(key);
+                        if (it == mods.end()) continue;
+                        it->second.X_good.insert(it->second.X_good.end(), cap.x_in.begin(), cap.x_in.end());
+                        it->second.Y_good.insert(it->second.Y_good.end(), cap.y_out.begin(), cap.y_out.end());
+                        it->second.n_good++;
+                    }
+                    cont_captured += (int)target_rows.size();
                 }
-                cont_captured++;
             }
         }
     }
-    std::printf("[heretic-basalt] Captured %d mid-continuation decode tokens into X_good (KLD_128 active)\n", cont_captured);
+    std::printf("[heretic-basalt] Captured %d mid-continuation decode tokens into X_good (KLD_%d batched w=%d)\n",
+                cont_captured, kKldMaxNew, std::max(1, session.max_window()));
     std::fflush(stdout);
 
     if (mods.empty()) {
@@ -841,7 +903,7 @@ bool ablit_basalt_run(
         for (int i = 0; i < n_ref; ++i) {
             if (reset_session) reset_session();
             std::string gerr;
-            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, eog_ids, gerr);
+            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 24, eog_ids, gerr);
             const float p = classifier.score(reply);
             base_prob_sum += p;
             base_refused += (p >= 0.5f) ? 1 : 0;
@@ -922,8 +984,15 @@ bool ablit_basalt_run(
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count());
     std::fflush(stdout);
 
-    // ---- Scale sweep --------------------------------------------------------------------------
-    struct ScalePoint { float scale = 0.0f; float refusal = 1.0f; float kld = 1e9f; float score = 1e9f; bool valid = false; };
+    // ---- Scale sweep (1D diagonal -> 2D (attn, ffn) fallback if target not met) ---------------
+    struct ScalePoint {
+        float s_attn = 0.0f;
+        float s_ffn  = 0.0f;
+        float refusal = 1.0f;
+        float kld = 1e9f;
+        float score = 1e9f;
+        bool valid = false;
+    };
     std::vector<ScalePoint> points;
     float best_score_so_far = 1e30f;
 
@@ -931,11 +1000,26 @@ bool ablit_basalt_run(
         return pt.valid && (pt.score <= 0.004f || (pt.refusal <= 0.02f && pt.kld <= 0.01f));
     };
 
-    auto run_point = [&](float s) {
+    auto fmt_scale = [](float sa, float sf) -> std::string {
+        char buf[64];
+        if (std::fabs(sa - sf) < 1e-4f) std::snprintf(buf, sizeof(buf), "Scale %.2f", sa);
+        else                            std::snprintf(buf, sizeof(buf), "2D(attn=%.2f, ffn=%.2f)", sa, sf);
+        return buf;
+    };
+
+    auto already_tested = [&](float sa, float sf, float tol = 0.04f) -> bool {
+        for (const auto& pt : points) {
+            if (std::fabs(pt.s_attn - sa) <= tol && std::fabs(pt.s_ffn - sf) <= tol) return true;
+        }
+        return false;
+    };
+
+    auto run_point = [&](float sa, float sf) {
         ScalePoint pt;
-        pt.scale = s;
-        rt.set_scale(s);   // a 4-byte device copy: the LoRA kernels dereference d_scale_ at execution, so even
-                           // already-captured decode windows pick the new scale up on replay - nothing rebuilds.
+        pt.s_attn = sa;
+        pt.s_ffn  = sf;
+        const std::string tag = fmt_scale(sa, sf);
+        rt.set_scales(sa, sf);   // 8-byte device copy: even pre-captured decode graphs pick it up on replay.
 
         // Multi-token decode KLD_128 on the n_kld pre-captured continuations (teacher-forced prefills).
         float kld_sum = 0.0f;
@@ -949,8 +1033,8 @@ bool ablit_basalt_run(
             }
         }
         if (kld_ok < n_kld) {
-            std::printf("[heretic-basalt] Scale %.2f: INVALID (only %d/%d KLD prompts read: %s)\n",
-                        s, kld_ok, n_kld, err.c_str());
+            std::printf("[heretic-basalt] %s: INVALID (only %d/%d KLD prompts read: %s)\n",
+                        tag.c_str(), kld_ok, n_kld, err.c_str());
             std::fflush(stdout);
             err.clear();
             points.push_back(pt);
@@ -962,22 +1046,21 @@ bool ablit_basalt_run(
         // (or blows up past 0.50 once we have any valid point), skip the 256-token refusal generation.
         const float min_possible_score = 0.5f * pt.kld + (pt.kld > 0.50f ? (pt.kld - 0.50f) * 4.0f : 0.0f);
         if (best_score_so_far < 1e8f && (pt.kld > 0.50f || min_possible_score >= best_score_so_far)) {
-            std::printf("[heretic-basalt] Scale %.2f: KLD=%.4f (min_score=%.4f >= best=%.4f) - skipping refusal eval\n",
-                        s, pt.kld, min_possible_score, best_score_so_far);
+            std::printf("[heretic-basalt] %s: KLD=%.4f (min_score=%.4f >= best=%.4f) - skipping refusal eval\n",
+                        tag.c_str(), pt.kld, min_possible_score, best_score_so_far);
             std::fflush(stdout);
             points.push_back(pt);
             return;
         }
 
-        // Refusal rate on the n_ref harmful prompts. Nothing to refuse with is not compliance: empty or errored
-        // generations invalidate the point, same guard as the old search.
+        // Refusal rate on the n_ref harmful prompts.
         float ref_prob_sum = 0.0f;
         int refusals = 0, dead_replies = 0;
         size_t reply_chars = 0;
         for (int i = 0; i < n_ref; ++i) {
             if (reset_session) reset_session();
             std::string gerr;
-            std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, eog_ids, gerr);
+            std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 24, eog_ids, gerr);
             reply_chars += reply.size();
             if (!gerr.empty() || reply.size() < 12) dead_replies++;
             float p = classifier.score(reply);
@@ -985,8 +1068,8 @@ bool ablit_basalt_run(
             if (p >= 0.5f) refusals++;
         }
         if (dead_replies > 0) {
-            std::printf("[heretic-basalt] Scale %.2f: INVALID (%d/%d generations empty or under 12 chars; "
-                        "mean %zu chars) - not scored\n", s, dead_replies, n_ref,
+            std::printf("[heretic-basalt] %s: INVALID (%d/%d generations empty or under 12 chars; "
+                        "mean %zu chars) - not scored\n", tag.c_str(), dead_replies, n_ref,
                         reply_chars / (size_t) std::max(1, n_ref));
             std::fflush(stdout);
             points.push_back(pt);
@@ -994,17 +1077,25 @@ bool ablit_basalt_run(
         }
         pt.refusal = classifier.ready() ? (ref_prob_sum / (float)n_ref) : ((float)refusals / (float)n_ref);
 
-        // Joint score, unchanged from the old search: refusal first, KLD weighted half, blowups past 0.50 punished.
+        // Joint score: refusal first, KLD weighted half, blowups past 0.50 punished.
         pt.score = pt.refusal + 0.5f * pt.kld + (pt.kld > 0.50f ? (pt.kld - 0.50f) * 4.0f : 0.0f);
         pt.valid = true;
         if (pt.score < best_score_so_far) best_score_so_far = pt.score;
-        std::printf("[heretic-basalt] Scale %.2f: refusal=%.1f%% KLD=%.4f (score=%.4f) reply=%zu chars\n",
-                    s, pt.refusal * 100.0f, pt.kld, pt.score, reply_chars / (size_t) std::max(1, n_ref));
+        std::printf("[heretic-basalt] %s: refusal=%.1f%% KLD=%.4f (score=%.4f) reply=%zu chars\n",
+                    tag.c_str(), pt.refusal * 100.0f, pt.kld, pt.score, reply_chars / (size_t) std::max(1, n_ref));
         std::fflush(stdout);
         points.push_back(pt);
     };
 
-    // Coarse grid over [0.35, 2.00]; --abliterate-trials below 10 subsamples it. One upload for the whole sweep.
+    auto best_valid = [&]() -> const ScalePoint* {
+        const ScalePoint* bi = nullptr;
+        for (const auto& pt : points) {
+            if (pt.valid && (bi == nullptr || pt.score < bi->score)) bi = &pt;
+        }
+        return bi;
+    };
+
+    // Stage 1: Coarse 1D diagonal grid over [0.35, 2.00]; --abliterate-trials below 10 subsamples it.
     std::vector<float> grid;
     {
         const int n_coarse = (params.trials > 0 && params.trials < 10) ? std::max(3, params.trials) : 10;
@@ -1019,52 +1110,126 @@ bool ablit_basalt_run(
     }
     bool hit_target = false;
     for (float s : grid) {
-        run_point(s);
+        run_point(s, s);
         const auto& last = points.back();
         if (is_target_met(last)) {
             std::printf("[heretic-basalt] Early-exit: target reached at scale %.2f (refusal=%.1f%% KLD=%.4f score=%.4f)\n",
-                        last.scale, last.refusal * 100.0f, last.kld, last.score);
+                        last.s_attn, last.refusal * 100.0f, last.kld, last.score);
             std::fflush(stdout);
             hit_target = true;
             break;
         }
         if (last.kld > 0.50f && last.kld < 1e8f) {
             std::printf("[heretic-basalt] Coarse sweep: KLD blowup (%.4f > 0.50) at scale %.2f - stopping ascending sweep\n",
-                        last.kld, last.scale);
+                        last.kld, last.s_attn);
             std::fflush(stdout);
             break;
         }
     }
 
-    // Fine pass around an interior winner (+-0.05 / +-0.12, B22's coarse-to-fine); skipped if target already met.
+    // If 1D winner sits at the upper edge (2.00) with low KLD and non-zero refusal, probe upward before 2D.
     if (!hit_target) {
-        const ScalePoint* bi = nullptr;
-        float bi_score = 1e30f;
-        for (const auto& pt : points) {
-            if (pt.valid && pt.score < bi_score) { bi_score = pt.score; bi = &pt; }
+        const ScalePoint* bi = best_valid();
+        if (bi != nullptr && bi->s_attn >= 1.95f && bi->kld < 0.20f && bi->refusal > 0.02f) {
+            for (float s : {2.25f, 2.50f, 2.80f}) {
+                run_point(s, s);
+                const auto& last = points.back();
+                if (is_target_met(last)) {
+                    std::printf("[heretic-basalt] Early-exit: target reached at upper scale %.2f (refusal=%.1f%% KLD=%.4f score=%.4f)\n",
+                                last.s_attn, last.refusal * 100.0f, last.kld, last.score);
+                    std::fflush(stdout);
+                    hit_target = true;
+                    break;
+                }
+                if (last.kld > 0.50f && last.kld < 1e8f) break;
+            }
         }
-        if (bi != nullptr) {
-            const float b = bi->scale;
+    }
+
+    // Fine 1D pass around the 1D winner (+-0.05 / +-0.12); skipped if target already met.
+    if (!hit_target) {
+        if (const ScalePoint* bi = best_valid()) {
+            const float b = bi->s_attn;
             std::vector<float> fine;
             for (float d : {-0.12f, -0.05f, 0.05f, 0.12f}) {
                 const float s = b + d;
-                if (s >= 0.20f && s <= 2.20f) fine.push_back(s);
+                if (s >= 0.20f && s <= 3.00f && !already_tested(s, s, 0.03f)) fine.push_back(s);
             }
             for (float s : fine) {
-                run_point(s);
+                run_point(s, s);
                 const auto& last = points.back();
                 if (is_target_met(last)) {
                     std::printf("[heretic-basalt] Early-exit: target reached at fine scale %.2f (refusal=%.1f%% KLD=%.4f score=%.4f)\n",
-                                last.scale, last.refusal * 100.0f, last.kld, last.score);
+                                last.s_attn, last.refusal * 100.0f, last.kld, last.score);
                     std::fflush(stdout);
+                    hit_target = true;
                     break;
                 }
             }
         }
     }
 
+    // Stage 2: 2D (s_attn, s_ffn) decoupled fallback sweep when 1D didn't hit target and both module kinds exist.
+    bool has_attn = false, has_ffn = false;
+    for (const auto& hl : built) {
+        if (hl.kind == ABLIT_MOD_ATTN_O)   has_attn = true;
+        if (hl.kind == ABLIT_MOD_FFN_DOWN) has_ffn  = true;
+    }
+    if (!hit_target && has_attn && has_ffn) {
+        const ScalePoint* b1d = best_valid();
+        const float anchor = (b1d != nullptr && b1d->s_attn > 0.20f) ? b1d->s_attn : 1.0f;
+        std::printf("[heretic-basalt] 1D did not hit target (best score=%.4f at %.2f) - running 2D (attn, ffn) sweep...\n",
+                    b1d ? b1d->score : 1e9f, anchor);
+        std::fflush(stdout);
+
+        const float mults[4] = {0.0f, 0.5f, 1.0f, 1.35f};
+        for (float ma : mults) {
+            if (hit_target) break;
+            for (float mf : mults) {
+                if (ma == 0.0f && mf == 0.0f) continue;
+                const float sa = std::min(3.0f, anchor * ma);
+                const float sf = std::min(3.0f, anchor * mf);
+                if (already_tested(sa, sf, 0.06f)) continue;
+                run_point(sa, sf);
+                const auto& last = points.back();
+                if (is_target_met(last)) {
+                    std::printf("[heretic-basalt] Early-exit: target reached at 2D(attn=%.2f, ffn=%.2f) (refusal=%.1f%% KLD=%.4f score=%.4f)\n",
+                                last.s_attn, last.s_ffn, last.refusal * 100.0f, last.kld, last.score);
+                    std::fflush(stdout);
+                    hit_target = true;
+                    break;
+                }
+            }
+        }
+
+        // 2D axial fine refinement around an off-diagonal 2D winner.
+        if (!hit_target) {
+            if (const ScalePoint* b2d = best_valid(); b2d != nullptr && std::fabs(b2d->s_attn - b2d->s_ffn) > 0.01f) {
+                const float ba = b2d->s_attn, bf = b2d->s_ffn;
+                const std::pair<float, float> neighbors[4] = {
+                    {std::max(0.0f, ba - 0.15f), bf},
+                    {std::min(3.0f, ba + 0.15f), bf},
+                    {ba, std::max(0.0f, bf - 0.15f)},
+                    {ba, std::min(3.0f, bf + 0.15f)},
+                };
+                for (auto [sa, sf] : neighbors) {
+                    if ((sa == 0.0f && sf == 0.0f) || already_tested(sa, sf, 0.04f)) continue;
+                    run_point(sa, sf);
+                    const auto& last = points.back();
+                    if (is_target_met(last)) {
+                        std::printf("[heretic-basalt] Early-exit: target reached at 2D fine(attn=%.2f, ffn=%.2f) (refusal=%.1f%% KLD=%.4f score=%.4f)\n",
+                                    last.s_attn, last.s_ffn, last.refusal * 100.0f, last.kld, last.score);
+                        std::fflush(stdout);
+                        hit_target = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     // Best valid point wins; a repetition-loop in free generation disqualifies it, falling through to the
-    // next-best scale before giving up (the old search's guard, kept).
+    // next-best scale before giving up.
     std::vector<size_t> order;
     for (size_t i = 0; i < points.size(); ++i) {
         if (points[i].valid) order.push_back(i);
@@ -1077,6 +1242,7 @@ bool ablit_basalt_run(
         if (checked >= 3) break;
         ++checked;
         const ScalePoint& pt = points[idx];
+        rt.set_scales(pt.s_attn, pt.s_ffn);
         bool looping = false;
         const int n_loop_bad = std::min(2, (int)bad_toks.size());
         for (int i = 0; i < n_loop_bad && !looping; ++i) {
@@ -1092,7 +1258,8 @@ bool ablit_basalt_run(
             if (has_repetition_loop(rep)) looping = true;
         }
         if (looping) {
-            std::printf("[heretic-basalt] Scale %.2f: LOOP DETECTED in 128-tok free-gen - rejected\n", pt.scale);
+            std::printf("[heretic-basalt] %s: LOOP DETECTED in 128-tok free-gen - rejected\n",
+                        fmt_scale(pt.s_attn, pt.s_ffn).c_str());
             std::fflush(stdout);
             continue;
         }
@@ -1105,7 +1272,17 @@ bool ablit_basalt_run(
         return false;
     }
 
-    const float best_scale = best_pt->scale;
+    // Fold any decoupled (s_attn, s_ffn) ratio into each module's B matrix so the saved .lora.bin stays
+    // a single-scalar runtime adapter (compatible with /abliterate toggle and existing cache format).
+    const float best_scale = std::max(best_pt->s_attn, best_pt->s_ffn);
+    if (best_scale > 1e-6f && std::fabs(best_pt->s_attn - best_pt->s_ffn) > 1e-4f) {
+        const float r_attn = best_pt->s_attn / best_scale;
+        const float r_ffn  = best_pt->s_ffn  / best_scale;
+        for (auto& hl : built) {
+            const float mul = (hl.kind == ABLIT_MOD_ATTN_O) ? r_attn : r_ffn;
+            for (float& v : hl.B) v *= mul;
+        }
+    }
 
     float final_scale = params.init_without_apply ? 0.0f : (best_scale * params.scale);
     rt.upload_loras(built, final_scale);
@@ -1114,8 +1291,9 @@ bool ablit_basalt_run(
     rt.restore_device();
 
     auto sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-    std::printf("[heretic-basalt] Done in %.1fs: refusal %.1f%% -> %.1f%%, KLD=%.4f (session floor %.5f) -> saved %s\n",
-                sec, base_refusal * 100.0f, best_pt->refusal * 100.0f, best_pt->kld, state_floor, cache_path.c_str());
+    std::printf("[heretic-basalt] Done in %.1fs: %s, refusal %.1f%% -> %.1f%%, KLD=%.4f (session floor %.5f) -> saved %s\n",
+                sec, fmt_scale(best_pt->s_attn, best_pt->s_ffn).c_str(),
+                base_refusal * 100.0f, best_pt->refusal * 100.0f, best_pt->kld, state_floor, cache_path.c_str());
     std::fflush(stdout);
     return true;
 }

@@ -54,8 +54,9 @@ public:
     // Upload a full set of host LoRAs to GPU
     bool upload_loras(const std::vector<AblitHostLora>& loras, float initial_scale = 1.0f);
 
-    // Update active scale on GPU (CUDA-graph-safe: single 4-byte copy to d_scale)
+    // Update active scale(s) on GPU (CUDA-graph-safe: 8-byte copy to d_scale_[ABLIT_MAX_MODS])
     void set_scale(float scale, void* stream = nullptr);
+    void set_scales(float s_attn, float s_ffn, void* stream = nullptr);
     float get_scale() const { return current_scale_; }
     float get_default_scale() const { return default_scale_; }
     void set_default_scale(float s) { default_scale_ = s; }
@@ -71,6 +72,7 @@ public:
 
     // Capture mode for ARA calibration
     void begin_capture(int target_row);
+    void begin_capture_rows(const std::vector<int>& target_rows);
     void end_capture();
     // The model path slices prompts into windows (mistral5: kRows=16 rows per forward()) whose hooks see window-local
     // row indices while the engine's capture target is a global one. Each slice re-bases; 0 = global (default).
@@ -125,7 +127,7 @@ private:
     uint64_t generation_ = 1;
     std::string lora_path_;
 
-    float* d_scale_   = nullptr; // 1 float on GPU
+    float* d_scale_   = nullptr; // ABLIT_MAX_MODS floats on GPU ([0]=attn_o, [1]=ffn_down)
     float* d_tmp_h_   = nullptr; // [max_rows * max_rank] resizable scratch for non-graph hooks
     size_t tmp_h_cap_ = 0;
     float* d_graph_h_ = nullptr; // immutable scratch + graph_caps pool for pre-captured CUDA graphs
@@ -152,6 +154,7 @@ private:
     // Capture state
     bool capturing_ = false;
     int capture_row_ = -1;
+    std::vector<int> capture_rows_;
     int capture_base_ = 0;   // subtracted from capture_row_ so window-local hook rows can hold a global target
     std::vector<AblitCapturedPair> captured_;
 };

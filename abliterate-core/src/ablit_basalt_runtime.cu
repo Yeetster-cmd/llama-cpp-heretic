@@ -710,4 +710,171 @@ bool AblitRuntime::load_lora_bin(const std::string& path,
     return true;
 }
 
+
+void AblitRuntime::register_residual_bank(const AblitResidualBankBridge& bridge) {
+    res_bank_ = bridge;
+}
+
+void AblitRuntime::unregister_residual_bank(void* bank) {
+    if (res_bank_.bank == bank) {
+        res_bank_ = AblitResidualBankBridge{};
+    }
+}
+
+bool AblitRuntime::update_residual_layer(int layer, const float* unit_v, float scale) {
+    if (!has_residual_bank()) return false;
+    return res_bank_.update_fn(res_bank_.bank, res_bank_.adapter_idx, layer, unit_v, scale);
+}
+
+
+__global__ void ablit_res_cap_graph_kernel(
+    const int* __restrict__ d_cap_on,
+    const float* __restrict__ x,
+    float* __restrict__ dst,
+    int rows, int d, int hc)
+{
+    if (*d_cap_on == 0) return;
+    const int n_tok = rows / hc;
+    if (n_tok <= 0) return;
+    const int row_start = (n_tok - 1) * hc;
+    const int total = hc * d;
+    const float* src = x + (size_t)row_start * (size_t)d;
+    for (int idx = blockIdx.x * blockDim.x + threadIdx.x; idx < total; idx += blockDim.x * gridDim.x) {
+        dst[idx] = src[idx];
+    }
+}
+
+void AblitRuntime::init_residual_capture_buffers(int device, int max_hc) {
+    if (!requested_ || !has_residual_bank() || res_bank_.hidden_dim <= 0) return;
+    if (d_res_cap_on_ != nullptr) return; // already allocated on primary upload device
+    int prev_dev = 0;
+    cudaGetDevice(&prev_dev);
+    cudaSetDevice(device);
+    res_cap_device_ = device;
+    if (cudaMalloc(&d_res_cap_on_, sizeof(int)) == cudaSuccess) {
+        cudaMemset(d_res_cap_on_, 0, sizeof(int));
+        const int d = res_bank_.hidden_dim;
+        for (int layer : res_bank_.layers) {
+            if (layer < 0 || layer >= kMaxResGraphLayers) continue;
+            auto& slot = res_graph_slots_[layer];
+            if (cudaMalloc(&slot.d_buf, (size_t)max_hc * (size_t)d * sizeof(float)) == cudaSuccess) {
+                slot.layer = layer;
+                slot.d = d;
+                slot.max_hc = max_hc;
+                slot.last_hc = 1;
+            }
+        }
+    }
+    cudaSetDevice(prev_dev);
+}
+
+void AblitRuntime::capture_residual_graph_f32(int layer, const float* x_f32, int rows, int d, int hc, void* stream) {
+    if (!requested_ || !d_res_cap_on_ || !x_f32 || rows <= 0 || d <= 0 || layer < 0 || layer >= kMaxResGraphLayers) return;
+    if (hc < 1) hc = 1;
+    auto& slot = res_graph_slots_[layer];
+    if (!slot.d_buf || slot.d != d || hc > slot.max_hc) return;
+    slot.last_hc = hc;
+    const int total = hc * d;
+    const int threads = 256;
+    const int blocks = std::min(64, (total + threads - 1) / threads);
+    cudaStream_t st = static_cast<cudaStream_t>(stream);
+    ablit_res_cap_graph_kernel<<<blocks, threads, 0, st>>>(d_res_cap_on_, x_f32, slot.d_buf, rows, d, hc);
+}
+
+void AblitRuntime::begin_residual_capture(int prompt_tokens) {
+    res_capturing_ = true;
+    res_prompt_tokens_ = prompt_tokens;
+    res_layer_seen_tokens_.clear();
+    res_captured_.clear();
+    if (d_res_cap_on_ && res_cap_device_ >= 0) {
+        int prev_dev = 0;
+        cudaGetDevice(&prev_dev);
+        cudaSetDevice(res_cap_device_);
+        int one = 1;
+        cudaMemcpy(d_res_cap_on_, &one, sizeof(int), cudaMemcpyHostToDevice);
+        cudaSetDevice(prev_dev);
+    }
+}
+
+void AblitRuntime::end_residual_capture() {
+    res_capturing_ = false;
+    res_prompt_tokens_ = 0;
+    res_layer_seen_tokens_.clear();
+    if (d_res_cap_on_ && res_cap_device_ >= 0) {
+        int prev_dev = 0;
+        cudaGetDevice(&prev_dev);
+        cudaSetDevice(res_cap_device_);
+        cudaDeviceSynchronize();
+        int zero = 0;
+        cudaMemcpy(d_res_cap_on_, &zero, sizeof(int), cudaMemcpyHostToDevice);
+        if (res_captured_.empty()) {
+            for (int l = 0; l < kMaxResGraphLayers; ++l) {
+                const auto& slot = res_graph_slots_[l];
+                if (!slot.d_buf || slot.d <= 0 || slot.last_hc <= 0) continue;
+                AblitResidualSample samp;
+                samp.layer = slot.layer;
+                samp.d = slot.d;
+                samp.hc = slot.last_hc;
+                samp.rows.resize((size_t)slot.last_hc * (size_t)slot.d);
+                if (cudaMemcpy(samp.rows.data(), slot.d_buf,
+                               samp.rows.size() * sizeof(float),
+                               cudaMemcpyDeviceToHost) == cudaSuccess) {
+                    res_captured_.push_back(std::move(samp));
+                }
+            }
+        }
+        cudaSetDevice(prev_dev);
+    }
+}
+
+void AblitRuntime::capture_residual_f32(int layer, const float* x_f32, int rows, int d, void* stream) {
+    if (!res_capturing_ || !x_f32 || rows <= 0 || d <= 0 || layer < 0) return;
+
+    // Determine hyper-connection multiplicity (hc = 1 for standard residual, 4 for HC).
+    // When prefill processes a single prompt of T tokens in one chunk, rows == T * hc.
+    // When chunked into slices of chunk_T tokens, rows == chunk_T * hc.
+    int hc = 1;
+    if (res_prompt_tokens_ > 0 && rows >= res_prompt_tokens_ && (rows % res_prompt_tokens_) == 0) {
+        hc = rows / res_prompt_tokens_;
+    } else if (res_prompt_tokens_ > 0 && (rows % 4) == 0 && res_prompt_tokens_ > (rows / 4)) {
+        // Chunked prefill on HC=4 model if T > chunk_T
+        hc = 4;
+    }
+    if (hc < 1 || hc > 16) hc = 1;
+    int chunk_tokens = rows / hc;
+    if (chunk_tokens <= 0) return;
+
+    if ((int)res_layer_seen_tokens_.size() <= layer) {
+        res_layer_seen_tokens_.resize((size_t)layer + 1, 0);
+    }
+    int prev_toks = res_layer_seen_tokens_[layer];
+    res_layer_seen_tokens_[layer] = prev_toks + chunk_tokens;
+
+    int target_tok = (res_prompt_tokens_ > 0) ? (res_prompt_tokens_ - 1) : (chunk_tokens - 1);
+    if (target_tok < prev_toks || target_tok >= prev_toks + chunk_tokens) {
+        return; // target token not in this chunk
+    }
+    int local_tok = target_tok - prev_toks;
+    int row_start = local_tok * hc;
+    if (row_start + hc > rows) return;
+
+    cudaStream_t st = static_cast<cudaStream_t>(stream);
+    if (st) cudaStreamSynchronize(st);
+    else cudaDeviceSynchronize();
+
+    AblitResidualSample samp;
+    samp.layer = layer;
+    samp.d = d;
+    samp.hc = hc;
+    samp.rows.resize((size_t)hc * (size_t)d);
+    cudaError_t err = cudaMemcpy(
+        samp.rows.data(),
+        x_f32 + (size_t)row_start * (size_t)d,
+        (size_t)hc * (size_t)d * sizeof(float),
+        cudaMemcpyDeviceToHost);
+    if (err == cudaSuccess) {
+        res_captured_.push_back(std::move(samp));
+    }
+}
+
 } // namespace heretic

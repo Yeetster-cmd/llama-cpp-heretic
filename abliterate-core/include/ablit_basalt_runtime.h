@@ -42,6 +42,23 @@ struct AblitHostLora {
     std::vector<float> B; // [d_out * rank]
 };
 
+
+struct AblitResidualSample {
+    int layer = -1;
+    int d = 0;
+    int hc = 1; // hyper-connection streams per token (1 for standard residual, 4 for HC)
+    std::vector<float> rows; // [hc * d]
+};
+
+struct AblitResidualBankBridge {
+    void* bank = nullptr;
+    int adapter_idx = -1;
+    uint64_t adapter_id = 0;
+    std::vector<int> layers;
+    int hidden_dim = 0;
+    bool (*update_fn)(void* bank, int adapter_idx, int layer, const float* unit_v, float scale) = nullptr;
+};
+
 class AblitRuntime {
 public:
     static AblitRuntime& instance();
@@ -69,6 +86,23 @@ public:
     void set_enabled(bool en);
     void set_lora_path(const std::string& path) { lora_path_ = path; }
     const std::string& lora_path() const { return lora_path_; }
+
+
+    // Universal Basalt PR #4231 residual control-vector bridge (zero per-model code)
+    void register_residual_bank(const AblitResidualBankBridge& bridge);
+    void unregister_residual_bank(void* bank);
+    bool has_residual_bank() const { return res_bank_.bank != nullptr && res_bank_.update_fn != nullptr && !res_bank_.layers.empty(); }
+    const AblitResidualBankBridge& residual_bank() const { return res_bank_; }
+    bool update_residual_layer(int layer, const float* unit_v, float scale);
+
+    // Universal residual stream capture (called from adapter::chunk / adapt_streams)
+    void begin_residual_capture(int prompt_tokens);
+    void end_residual_capture();
+    bool is_capturing_residual() const { return res_capturing_; }
+    void init_residual_capture_buffers(int device, int max_hc = 4);
+    void capture_residual_f32(int layer, const float* x_f32, int rows, int d, void* stream);
+    void capture_residual_graph_f32(int layer, const float* x_f32, int rows, int d, int hc, void* stream);
+    const std::vector<AblitResidualSample>& captured_residuals() const { return res_captured_; }
 
     // Capture mode for ARA calibration
     void begin_capture(int target_row);
@@ -150,6 +184,22 @@ private:
         float* d_y = nullptr;
     };
     GraphCapSlot graph_caps_[kMaxGraphSlots];
+
+
+    // Universal residual control-vector state
+    AblitResidualBankBridge res_bank_;
+    bool res_capturing_ = false;
+    int res_prompt_tokens_ = 0;
+    std::vector<int> res_layer_seen_tokens_;
+    std::vector<AblitResidualSample> res_captured_;
+    static constexpr int kMaxResGraphLayers = 256;
+    int res_cap_device_ = -1;
+    int* d_res_cap_on_ = nullptr;
+    struct ResGraphSlot {
+        int layer = -1, d = 0, max_hc = 0, last_hc = 1;
+        float* d_buf = nullptr;
+    };
+    ResGraphSlot res_graph_slots_[kMaxResGraphLayers];
 
     // Capture state
     bool capturing_ = false;

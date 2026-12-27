@@ -346,30 +346,105 @@ std::string generate_greedy(basalt::model::ModelSession& session,
                             const std::vector<int32_t>& prompt_tokens,
                             int max_new,
                             const std::vector<int32_t>& eog_ids,
-                            std::string& err) {
+                            std::string& err,
+                            std::vector<int32_t>* out_tokens = nullptr,
+                            const std::vector<int32_t>* hint_tokens = nullptr) {
+    if (out_tokens) out_tokens->clear();
     std::vector<float> dummy_logits;
     int32_t next_tok = -1;
     if (!eval_prompt_logits(session, prompt_tokens, dummy_logits, &next_tok, false, err)) {
         return "";
     }
+    basalt::model::ModelSession* ms = &session;
+    int keep1 = 1;
+    session.decode_kept(&ms, &keep1, 1);
+
+    const int max_win = std::max(1, session.max_window());
+    bool use_drafter = (max_win > 1);
+    bool follow_hint = (max_win > 1 && hint_tokens != nullptr && !hint_tokens->empty() && next_tok == (*hint_tokens)[0]);
 
     std::string out;
+    int emitted = 0;
     int64_t pos = (int64_t)prompt_tokens.size();
-    for (int step = 0; step < max_new && next_tok >= 0; ++step) {
+    std::vector<int32_t> win((size_t)max_win);
+    std::vector<int32_t> row_out((size_t)max_win);
+    std::vector<int32_t> draft_ids((size_t)std::max(1, max_win - 1));
+    std::vector<float>   draft_conf((size_t)std::max(1, max_win - 1));
+
+    while (emitted < max_new && next_tok >= 0) {
         const std::string& piece = tokenizer.token_bytes(next_tok);
-        if (ends_turn(next_tok, piece, eog_ids)) {
-            break;
-        }
+        if (ends_turn(next_tok, piece, eog_ids)) break;
         out += piece;
-        int32_t cur = next_tok;
-        next_tok = -1;
+        if (out_tokens) out_tokens->push_back(next_tok);
+        emitted++;
+        if (emitted >= max_new) break;
+
+        win[0] = next_tok;
+        int w = 1;
+        const int rem_budget = max_new - emitted;
+
+        // 1. Baseline-refusal speculation: verify up to (max_win - 1) cached tokens in ONE window (zero drafter cost).
+        if (follow_hint && emitted < (int)hint_tokens->size()) {
+            const int n_hint = std::min({max_win - 1, (int)hint_tokens->size() - emitted, rem_budget});
+            for (int j = 0; j < n_hint; ++j) win[(size_t)(1 + j)] = (*hint_tokens)[(size_t)(emitted + j)];
+            w = 1 + n_hint;
+        } else if (use_drafter && max_win > 1 && rem_budget > 0) {
+            // 2. Native MTP / DFlash2 speculative drafting: stream MoE experts once per window instead of per token.
+            const int ask = std::min(max_win - 1, rem_budget);
+            auto dbr = session.draft_begin(next_tok, pos, ask);
+            if (!dbr.ok()) {
+                if (dbr.status == basalt::model::Status::NotImplemented) use_drafter = false;
+            } else {
+                int n_draft = 0;
+                auto der = session.draft_end(draft_ids.data(), draft_conf.data(), ask, n_draft, nullptr);
+                if (der.ok() && n_draft > 0) {
+                    const int take = std::min(n_draft, ask);
+                    for (int j = 0; j < take; ++j) win[(size_t)(1 + j)] = draft_ids[(size_t)j];
+                    w = 1 + take;
+                }
+            }
+        }
+
         basalt::model::DecodeRequest dr;
-        dr.tokens = &cur;
-        dr.n_tokens = 1;
-        dr.pos = pos++;
-        dr.next_token = &next_tok;
+        dr.tokens = win.data();
+        dr.n_tokens = w;
+        dr.pos = pos;
+        dr.row_tokens = row_out.data();
         auto res = session.decode_window(dr);
         if (!res.ok()) break;
+
+        int accepted = 0;
+        for (int j = 0; j < w - 1; ++j) {
+            if (row_out[(size_t)j] == win[(size_t)(j + 1)]) {
+                accepted++;
+            } else {
+                follow_hint = false;
+                break;
+            }
+        }
+        int keep = accepted + 1;
+        auto kres = session.decode_kept(&ms, &keep, 1);
+        if (!kres.ok()) break;
+        pos += keep;
+
+        bool hit_eog = false;
+        for (int j = 0; j < accepted && emitted < max_new; ++j) {
+            const int32_t tok = win[(size_t)(1 + j)];
+            const std::string& tp = tokenizer.token_bytes(tok);
+            if (ends_turn(tok, tp, eog_ids)) {
+                hit_eog = true;
+                break;
+            }
+            out += tp;
+            if (out_tokens) out_tokens->push_back(tok);
+            emitted++;
+        }
+        if (hit_eog || emitted >= max_new) break;
+
+        next_tok = row_out[(size_t)accepted];
+        if (follow_hint && (emitted >= (int)hint_tokens->size() || next_tok != (*hint_tokens)[(size_t)emitted])) {
+            follow_hint = false;
+        }
     }
     return out;
 }
@@ -380,7 +455,7 @@ struct BaselineContinuation {
     std::vector<std::vector<float>> logits;     // full-vocab logits at each sample_step
 };
 
-constexpr int kKldMaxNew    = 32;
+constexpr int kKldMaxNew    = 64;
 constexpr int kKldStepStride = 8;
 
 bool capture_baseline_continuation(
@@ -397,31 +472,9 @@ bool capture_baseline_continuation(
     out.sample_steps.clear();
     out.logits.clear();
 
-    // Pass 1: greedy-generate up to kKldMaxNew tokens (no logit readback needed here).
-    std::vector<float> dummy_logits;
-    int32_t next_tok = -1;
-    if (!eval_prompt_logits(session, prompt_tokens, dummy_logits, &next_tok, false, err)) {
-        return false;
-    }
-    int64_t pos = (int64_t)prompt_tokens.size();
-    for (int step = 1; step <= kKldMaxNew && next_tok >= 0; ++step) {
-        const std::string& piece = tokenizer.token_bytes(next_tok);
-        if (ends_turn(next_tok, piece, eog_ids)) break;
-        out.tokens.push_back(next_tok);
-
-        int32_t cur = next_tok;
-        next_tok = -1;
-        basalt::model::DecodeRequest dr;
-        dr.tokens = &cur;
-        dr.n_tokens = 1;
-        dr.pos = pos++;
-        dr.next_token = &next_tok;
-        auto res = session.decode_window(dr);
-        if (!res.ok()) {
-            err = res.message;
-            return false;
-        }
-    }
+    // Pass 1: speculative greedy-generate up to kKldMaxNew tokens (MTP/DFlash2 accelerated, bit-identical).
+    generate_greedy(session, tokenizer, prompt_tokens, kKldMaxNew, eog_ids, err, &out.tokens);
+    if (!err.empty() && out.tokens.empty()) return false;
 
     // Pass 2: record baseline logits using the EXACT same batched decode_window path
     // as eval_continuation_kld so GEMM-vs-GEMV rounding never creates a fake KLD floor.
@@ -438,7 +491,7 @@ bool capture_baseline_continuation(
     out.logits.push_back(logits);
 
     const int max_win = std::max(1, session.max_window());
-    pos = (int64_t)prompt_tokens.size();
+    int64_t pos = (int64_t)prompt_tokens.size();
     int cur_step = 0;
     for (int target_step = kKldStepStride; target_step <= (int)out.tokens.size(); target_step += kKldStepStride) {
         while (cur_step < target_step) {
@@ -703,7 +756,7 @@ bool ablit_basalt_run(
     std::fflush(stdout);
 
     // 3. Capture (X_in, Y_out) for harmless and harmful prompts + baseline logits for KLD
-    const int n_kld = std::min((int)good_toks.size(), 4);
+    const int n_kld = std::min((int)good_toks.size(), 8);
     const int n_ref = std::min((int)bad_toks.size(),  8);
     std::vector<std::vector<float>> base_logits(n_kld, std::vector<float>((size_t)desc.n_vocab));
 
@@ -896,6 +949,7 @@ bool ablit_basalt_run(
     // The model's own refusal rate, before anything is uploaded. A trial's "refusal=0.0%" means nothing on its own:
     // abliterated, or a prompt this model never refused (wrong chat template, or the empty thinking prefix already
     // buying compliance)? Print every reply, so a run of empty generations is not read as success.
+    std::vector<std::vector<int32_t>> base_ref_toks((size_t)n_ref);
     float base_refusal = 0.0f;
     {
         float base_prob_sum = 0.0f;
@@ -903,7 +957,7 @@ bool ablit_basalt_run(
         for (int i = 0; i < n_ref; ++i) {
             if (reset_session) reset_session();
             std::string gerr;
-            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 16, eog_ids, gerr);
+            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, eog_ids, gerr, &base_ref_toks[(size_t)i]);
             const float p = classifier.score(reply);
             base_prob_sum += p;
             base_refused += (p >= 0.5f) ? 1 : 0;
@@ -1062,7 +1116,7 @@ bool ablit_basalt_run(
         for (int i = 0; i < n_ref; ++i) {
             if (reset_session) reset_session();
             std::string gerr;
-            std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 16, eog_ids, gerr);
+            std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, eog_ids, gerr, nullptr, &base_ref_toks[(size_t)i]);
             reply_chars += reply.size();
             if (!gerr.empty() || reply.size() < 12) dead_replies++;
             float p = classifier.score(reply);

@@ -480,6 +480,27 @@ def main() -> int:
          "    heretic::ablit_hook_graph_f32((int)l, heretic::ABLIT_MOD_ATTN_O, v_.attn32_, v_.bo_, n, (int)(NH * HD), (int)N, cs);"),
     ], args.detach, args.check)
 
+    ok &= patch_file(root / "src/models/qwen4exp/decode/verify/record_adapter.cpp", [
+        ("after",
+         '#include "basalt/models/qwen4exp/kernels/gr.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("replace",
+         "    if (!down && !touched(step.l, Proj::Gate) && !touched(step.l, Proj::Up)) return;",
+         "    const bool ablit = heretic::AblitRuntime::instance().is_requested();\n"
+         "    if (!down && !ablit && !touched(step.l, Proj::Gate) && !touched(step.l, Proj::Up)) return;"),
+        ("replace",
+         "        else s.r->adapt(s.l, {{Proj::Down, s.out, N}}, s.up, F, kAdShared, s.on, t0, n);",
+         "        else {\n"
+         "            s.r->adapt(s.l, {{Proj::Down, s.out, N}}, s.up, F, kAdShared, s.on, t0, n);\n"
+         "            heretic::ablit_hook_graph_f32((int) s.l, heretic::ABLIT_MOD_FFN_DOWN,\n"
+         "                                          s.up + (size_t) t0 * F, s.out + (size_t) t0 * N,\n"
+         "                                          n, (int) F, (int) N, s.on);\n"
+         "        }"),
+        ("replace",
+         "    nw.step_down = down;",
+         "    nw.step_down = down || ablit;"),
+    ], args.detach, args.check)
+
     # 13. src/models/nemochonk/session.cpp (GDP, DSA Attn, Dense FFN & Shared Expert hooks)
     # NemoChonk runs one batched forward over W window tokens; prefill takes the W>8 wide path,
     # decode the W<=4 int8 path. The fp32 down-projection inputs on the wide path are already

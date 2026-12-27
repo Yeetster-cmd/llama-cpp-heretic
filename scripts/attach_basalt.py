@@ -469,6 +469,9 @@ def main() -> int:
         ("after",
          "dense_proj(4, wout->native_type, wout->native_data, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);",
          "    heretic::ablit_hook_graph_f32((int)l, heretic::ABLIT_MOD_ATTN_O, v_.y_, v_.bo_, n, (int)ZV, (int)N, cs);"),
+        ("after",
+         "        ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;",
+         "        if (heretic::AblitRuntime::instance().is_requested()) ra.y = v_.y_;"),
     ], args.detach, args.check)
 
     ok &= patch_file(root / "src/models/qwen4exp/decode/verify/record_qsa.cpp", [

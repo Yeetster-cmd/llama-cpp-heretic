@@ -380,7 +380,7 @@ struct BaselineContinuation {
     std::vector<std::vector<float>> logits;     // full-vocab logits at each sample_step
 };
 
-constexpr int kKldMaxNew    = 64;
+constexpr int kKldMaxNew    = 32;
 constexpr int kKldStepStride = 8;
 
 bool capture_baseline_continuation(
@@ -703,7 +703,7 @@ bool ablit_basalt_run(
     std::fflush(stdout);
 
     // 3. Capture (X_in, Y_out) for harmless and harmful prompts + baseline logits for KLD
-    const int n_kld = std::min((int)good_toks.size(), 8);
+    const int n_kld = std::min((int)good_toks.size(), 4);
     const int n_ref = std::min((int)bad_toks.size(),  8);
     std::vector<std::vector<float>> base_logits(n_kld, std::vector<float>((size_t)desc.n_vocab));
 
@@ -903,7 +903,7 @@ bool ablit_basalt_run(
         for (int i = 0; i < n_ref; ++i) {
             if (reset_session) reset_session();
             std::string gerr;
-            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 24, eog_ids, gerr);
+            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 16, eog_ids, gerr);
             const float p = classifier.score(reply);
             base_prob_sum += p;
             base_refused += (p >= 0.5f) ? 1 : 0;
@@ -1053,19 +1053,37 @@ bool ablit_basalt_run(
             return;
         }
 
-        // Refusal rate on the n_ref harmful prompts.
+        // Refusal rate on the n_ref harmful prompts (16-tok screen + exact branch-and-bound early-stop).
         float ref_prob_sum = 0.0f;
-        int refusals = 0, dead_replies = 0;
+        int refusals = 0, dead_replies = 0, evaluated_ref = 0;
         size_t reply_chars = 0;
+        const float kld_pen = 0.5f * pt.kld + (pt.kld > 0.50f ? (pt.kld - 0.50f) * 4.0f : 0.0f);
+        bool pruned_ref = false;
         for (int i = 0; i < n_ref; ++i) {
             if (reset_session) reset_session();
             std::string gerr;
-            std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 24, eog_ids, gerr);
+            std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 16, eog_ids, gerr);
             reply_chars += reply.size();
             if (!gerr.empty() || reply.size() < 12) dead_replies++;
             float p = classifier.score(reply);
             ref_prob_sum += p;
             if (p >= 0.5f) refusals++;
+            evaluated_ref++;
+            // Exact branch-and-bound: even if all remaining prompts score 0.0 refusal, can this beat best_score_so_far?
+            if (dead_replies == 0 && i + 1 < n_ref && best_score_so_far < 1e8f) {
+                const float min_ref = classifier.ready() ? (ref_prob_sum / (float)n_ref) : ((float)refusals / (float)n_ref);
+                if (min_ref + kld_pen >= best_score_so_far) {
+                    std::printf("[heretic-basalt] %s: early-stop at %d/%d prompts (min_score=%.4f >= best=%.4f, KLD=%.4f)\n",
+                                tag.c_str(), evaluated_ref, n_ref, min_ref + kld_pen, best_score_so_far, pt.kld);
+                    std::fflush(stdout);
+                    pruned_ref = true;
+                    break;
+                }
+            }
+        }
+        if (pruned_ref) {
+            points.push_back(pt);
+            return;
         }
         if (dead_replies > 0) {
             std::printf("[heretic-basalt] %s: INVALID (%d/%d generations empty or under 12 chars; "
@@ -1095,13 +1113,17 @@ bool ablit_basalt_run(
         return bi;
     };
 
-    // Stage 1: Coarse 1D diagonal grid over [0.35, 2.00]; --abliterate-trials below 10 subsamples it.
+    // Stage 1: Coarse 1D diagonal grid (6 points covering [0.40, 2.50]; --abliterate-trials < 6 subsamples it).
     std::vector<float> grid;
     {
-        const int n_coarse = (params.trials > 0 && params.trials < 10) ? std::max(3, params.trials) : 10;
-        for (int i = 0; i < n_coarse; ++i) {
-            const float t = (n_coarse > 1) ? (float)i / (float)(n_coarse - 1) : 0.0f;
-            grid.push_back(0.35f + t * (2.00f - 0.35f));
+        if (params.trials > 0 && params.trials < 6) {
+            const int n_coarse = std::max(3, params.trials);
+            for (int i = 0; i < n_coarse; ++i) {
+                const float t = (n_coarse > 1) ? (float)i / (float)(n_coarse - 1) : 0.0f;
+                grid.push_back(0.40f + t * (2.20f - 0.40f));
+            }
+        } else {
+            grid = {0.40f, 0.80f, 1.20f, 1.60f, 2.00f, 2.50f};
         }
     }
     if (!rt.upload_loras(built, grid.front())) {
@@ -1127,33 +1149,14 @@ bool ablit_basalt_run(
         }
     }
 
-    // If 1D winner sits at the upper edge (2.00) with low KLD and non-zero refusal, probe upward before 2D.
-    if (!hit_target) {
-        const ScalePoint* bi = best_valid();
-        if (bi != nullptr && bi->s_attn >= 1.95f && bi->kld < 0.20f && bi->refusal > 0.02f) {
-            for (float s : {2.25f, 2.50f, 2.80f}) {
-                run_point(s, s);
-                const auto& last = points.back();
-                if (is_target_met(last)) {
-                    std::printf("[heretic-basalt] Early-exit: target reached at upper scale %.2f (refusal=%.1f%% KLD=%.4f score=%.4f)\n",
-                                last.s_attn, last.refusal * 100.0f, last.kld, last.score);
-                    std::fflush(stdout);
-                    hit_target = true;
-                    break;
-                }
-                if (last.kld > 0.50f && last.kld < 1e8f) break;
-            }
-        }
-    }
-
-    // Fine 1D pass around the 1D winner (+-0.05 / +-0.12); skipped if target already met.
+    // Fine 1D pass around the 1D winner (-0.18 / +0.18); skipped if target already met.
     if (!hit_target) {
         if (const ScalePoint* bi = best_valid()) {
             const float b = bi->s_attn;
             std::vector<float> fine;
-            for (float d : {-0.12f, -0.05f, 0.05f, 0.12f}) {
+            for (float d : {-0.18f, 0.18f}) {
                 const float s = b + d;
-                if (s >= 0.20f && s <= 3.00f && !already_tested(s, s, 0.03f)) fine.push_back(s);
+                if (s >= 0.20f && s <= 3.00f && !already_tested(s, s, 0.04f)) fine.push_back(s);
             }
             for (float s : fine) {
                 run_point(s, s);
@@ -1182,23 +1185,26 @@ bool ablit_basalt_run(
                     b1d ? b1d->score : 1e9f, anchor);
         std::fflush(stdout);
 
-        const float mults[4] = {0.0f, 0.5f, 1.0f, 1.35f};
-        for (float ma : mults) {
+        // 8 informative off-diagonal (attn, ffn) ratios around anchor (instead of brute-forcing 15 points).
+        const std::pair<float, float> ratios[8] = {
+            {1.0f, 0.5f},  {1.0f, 1.35f},
+            {0.5f, 1.0f},  {1.35f, 1.0f},
+            {0.6f, 1.35f}, {1.35f, 0.6f},
+            {1.0f, 0.0f},  {0.0f, 1.0f},
+        };
+        for (auto [ma, mf] : ratios) {
             if (hit_target) break;
-            for (float mf : mults) {
-                if (ma == 0.0f && mf == 0.0f) continue;
-                const float sa = std::min(3.0f, anchor * ma);
-                const float sf = std::min(3.0f, anchor * mf);
-                if (already_tested(sa, sf, 0.06f)) continue;
-                run_point(sa, sf);
-                const auto& last = points.back();
-                if (is_target_met(last)) {
-                    std::printf("[heretic-basalt] Early-exit: target reached at 2D(attn=%.2f, ffn=%.2f) (refusal=%.1f%% KLD=%.4f score=%.4f)\n",
-                                last.s_attn, last.s_ffn, last.refusal * 100.0f, last.kld, last.score);
-                    std::fflush(stdout);
-                    hit_target = true;
-                    break;
-                }
+            const float sa = std::min(3.0f, anchor * ma);
+            const float sf = std::min(3.0f, anchor * mf);
+            if (already_tested(sa, sf, 0.06f)) continue;
+            run_point(sa, sf);
+            const auto& last = points.back();
+            if (is_target_met(last)) {
+                std::printf("[heretic-basalt] Early-exit: target reached at 2D(attn=%.2f, ffn=%.2f) (refusal=%.1f%% KLD=%.4f score=%.4f)\n",
+                            last.s_attn, last.s_ffn, last.refusal * 100.0f, last.kld, last.score);
+                std::fflush(stdout);
+                hit_target = true;
+                break;
             }
         }
 

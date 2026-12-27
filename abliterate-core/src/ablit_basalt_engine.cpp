@@ -992,9 +992,8 @@ bool ablit_basalt_run(
         if (params.attn_only && md.kind != ABLIT_MOD_ATTN_O) continue;
 
         ablit_ara_config cfg; // v2 struct defaults ride along: whitening, ridge+SVD warm start, norm balance, soft-kNN
-        cfg.preserve_good_weight = 2.5f; // keep harmless KLD well under the 0.08 ceiling
         cfg.rank                 = max_rank;
-        cfg.preserve_good_weight = params.preserve_good_weight;
+        cfg.preserve_good_weight = std::max(params.preserve_good_weight, 3.0f); // keep harmless KLD under 0.08 ceiling
         cfg.steer_bad_weight     = params.steer_bad_weight;
         cfg.overcorrect_weight   = params.overcorrect_weight;
         cfg.neighbor_count       = params.neighbor_count;

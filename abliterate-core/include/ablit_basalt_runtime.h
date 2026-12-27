@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -94,6 +95,8 @@ public:
     bool has_residual_bank() const { return res_bank_.bank != nullptr && res_bank_.update_fn != nullptr && !res_bank_.layers.empty(); }
     const AblitResidualBankBridge& residual_bank() const { return res_bank_; }
     bool update_residual_layer(int layer, const float* unit_v, float scale);
+    void set_residual_profile(const std::map<int, std::vector<float>>& unit_dirs,
+                              const std::map<int, float>& base_scales);
 
     // Universal residual stream capture (called from adapter::chunk / adapt_streams)
     void begin_residual_capture(int prompt_tokens);
@@ -188,6 +191,8 @@ private:
 
     // Universal residual control-vector state
     AblitResidualBankBridge res_bank_;
+    std::map<int, std::vector<float>> res_dirs_;
+    std::map<int, float> res_base_scales_;
     bool res_capturing_ = false;
     int res_prompt_tokens_ = 0;
     std::vector<int> res_layer_seen_tokens_;

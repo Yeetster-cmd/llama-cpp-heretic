@@ -874,8 +874,9 @@ static bool run_residual_control_vector(
                         applied++;
                     }
                 }
+                rt.set_residual_profile(dirs, scales);
                 rt.set_default_scale(params.scale);
-                rt.set_enabled(!params.init_without_apply);
+                rt.set_scale(params.init_without_apply ? 0.0f : params.scale);
                 session.set_adapter(ad_id);
                 auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - t_start).count();
@@ -1245,15 +1246,9 @@ static bool run_residual_control_vector(
         }
     }
 
-    if (params.init_without_apply) {
-        for (int l : rb.layers) rt.update_residual_layer(l, zero_v.data(), 0.0f);
-    } else if (std::fabs(params.scale - 1.0f) > 1e-4f) {
-        std::map<int, float> scaled = best_scales;
-        for (auto& [l, s] : scaled) s = std::clamp(s * params.scale, 0.0f, 7.99f);
-        apply_to_bank(best_dirs, scaled);
-    }
+    rt.set_residual_profile(best_dirs, best_scales);
     rt.set_default_scale(params.scale);
-    rt.set_enabled(!params.init_without_apply);
+    rt.set_scale(params.init_without_apply ? 0.0f : params.scale);
     session.set_adapter(ad_id);
 
     double total_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();

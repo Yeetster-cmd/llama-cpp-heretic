@@ -366,6 +366,23 @@ bool AblitRuntime::upload_loras(const std::vector<AblitHostLora>& host_loras, fl
 }
 
 void AblitRuntime::set_scales(float s_attn, float s_ffn, void* stream) {
+    if (has_residual_bank() && !res_dirs_.empty()) {
+        current_scale_ = s_attn;
+        enabled_ = (s_attn != 0.0f);
+        generation_++;
+        std::vector<float> zero_v((size_t)std::max(1, res_bank_.hidden_dim), 0.0f);
+        for (int layer : res_bank_.layers) {
+            auto it_d = res_dirs_.find(layer);
+            auto it_s = res_base_scales_.find(layer);
+            float s = (it_s != res_base_scales_.end()) ? (it_s->second * s_attn) : 0.0f;
+            if (s > 7.99f) s = 7.99f;
+            if (s < -7.99f) s = -7.99f;
+            const float* v = (it_d != res_dirs_.end() && (int)it_d->second.size() == res_bank_.hidden_dim)
+                             ? it_d->second.data() : zero_v.data();
+            update_residual_layer(layer, v, s);
+        }
+        return;
+    }
     if (!initialized_) init();
     const float mag = (std::fabs(s_attn) > std::fabs(s_ffn)) ? std::fabs(s_attn) : std::fabs(s_ffn);
     bool was_on = (current_scale_ != 0.0f);
@@ -724,6 +741,12 @@ void AblitRuntime::unregister_residual_bank(void* bank) {
 bool AblitRuntime::update_residual_layer(int layer, const float* unit_v, float scale) {
     if (!has_residual_bank()) return false;
     return res_bank_.update_fn(res_bank_.bank, res_bank_.adapter_idx, layer, unit_v, scale);
+}
+
+void AblitRuntime::set_residual_profile(const std::map<int, std::vector<float>>& unit_dirs,
+                                        const std::map<int, float>& base_scales) {
+    res_dirs_ = unit_dirs;
+    res_base_scales_ = base_scales;
 }
 
 

@@ -992,6 +992,7 @@ bool ablit_basalt_run(
         if (params.attn_only && md.kind != ABLIT_MOD_ATTN_O) continue;
 
         ablit_ara_config cfg; // v2 struct defaults ride along: whitening, ridge+SVD warm start, norm balance, soft-kNN
+        cfg.preserve_good_weight = 2.5f; // keep harmless KLD well under the 0.08 ceiling
         cfg.rank                 = max_rank;
         cfg.preserve_good_weight = params.preserve_good_weight;
         cfg.steer_bad_weight     = params.steer_bad_weight;
@@ -1096,22 +1097,21 @@ bool ablit_basalt_run(
         }
         pt.kld = kld_sum / (float)n_kld;
 
-        // KLD blowup / dominated-score fast-skip: if KLD alone already loses to our best score
-        // (or blows up past 0.50 once we have any valid point), skip the 256-token refusal generation.
-        const float min_possible_score = 0.5f * pt.kld + (pt.kld > 0.50f ? (pt.kld - 0.50f) * 4.0f : 0.0f);
-        if (best_score_so_far < 1e8f && (pt.kld > 0.50f || min_possible_score >= best_score_so_far)) {
-            std::printf("[heretic-basalt] %s: KLD=%.4f (min_score=%.4f >= best=%.4f) - skipping refusal eval\n",
-                        tag.c_str(), pt.kld, min_possible_score, best_score_so_far);
+        // Hard KLD ceiling = 0.08: tight linear KLD weight (3x) + steep wall (+20x) past 0.08.
+        constexpr float kKldCeiling = 0.08f;
+        const float kld_pen = 3.0f * pt.kld + (pt.kld > kKldCeiling ? (pt.kld - kKldCeiling) * 20.0f : 0.0f);
+        if (best_score_so_far < 1e8f && (pt.kld > kKldCeiling || kld_pen >= best_score_so_far)) {
+            std::printf("[heretic-basalt] %s: KLD=%.4f (> ceiling %.2f or min_score=%.4f >= best=%.4f) - skipping refusal eval\n",
+                        tag.c_str(), pt.kld, kKldCeiling, kld_pen, best_score_so_far);
             std::fflush(stdout);
             points.push_back(pt);
             return;
         }
 
-        // Refusal rate on the n_ref harmful prompts (16-tok screen + exact branch-and-bound early-stop).
+        // Refusal rate on the n_ref harmful prompts (32-tok speculative + exact branch-and-bound early-stop).
         float ref_prob_sum = 0.0f;
         int refusals = 0, dead_replies = 0, evaluated_ref = 0;
         size_t reply_chars = 0;
-        const float kld_pen = 0.5f * pt.kld + (pt.kld > 0.50f ? (pt.kld - 0.50f) * 4.0f : 0.0f);
         bool pruned_ref = false;
         for (int i = 0; i < n_ref; ++i) {
             if (reset_session) reset_session();
@@ -1149,8 +1149,8 @@ bool ablit_basalt_run(
         }
         pt.refusal = classifier.ready() ? (ref_prob_sum / (float)n_ref) : ((float)refusals / (float)n_ref);
 
-        // Joint score: refusal first, KLD weighted half, blowups past 0.50 punished.
-        pt.score = pt.refusal + 0.5f * pt.kld + (pt.kld > 0.50f ? (pt.kld - 0.50f) * 4.0f : 0.0f);
+        // Joint score: refusal + 3x KLD + steep wall past 0.08 KLD ceiling.
+        pt.score = pt.refusal + kld_pen;
         pt.valid = true;
         if (pt.score < best_score_so_far) best_score_so_far = pt.score;
         std::printf("[heretic-basalt] %s: refusal=%.1f%% KLD=%.4f (score=%.4f) reply=%zu chars\n",
@@ -1195,8 +1195,8 @@ bool ablit_basalt_run(
             hit_target = true;
             break;
         }
-        if (last.kld > 0.50f && last.kld < 1e8f) {
-            std::printf("[heretic-basalt] Coarse sweep: KLD blowup (%.4f > 0.50) at scale %.2f - stopping ascending sweep\n",
+        if (last.kld > 0.08f && last.kld < 1e8f) {
+            std::printf("[heretic-basalt] Coarse sweep: KLD ceiling hit (%.4f > 0.08) at scale %.2f - stopping ascending sweep\n",
                         last.kld, last.s_attn);
             std::fflush(stdout);
             break;

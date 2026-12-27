@@ -21,7 +21,7 @@ if [ "$DETACH" = "--detach" ]; then
     exit 0
 fi
 
-echo "[heretic-basalt] Installing Heretic ARA abliteration into $BASALT_DIR..."
+echo "[heretic-basalt] Installing Heretic abliteration into $BASALT_DIR..."
 rm -rf "$BASALT_DIR/abliterate-core"
 cp -r "$SCRIPT_DIR/abliterate-core" "$BASALT_DIR/abliterate-core"
 mkdir -p "$BASALT_DIR/scripts"

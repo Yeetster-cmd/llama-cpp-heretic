@@ -370,16 +370,31 @@ void AblitRuntime::set_scales(float s_attn, float s_ffn, void* stream) {
         current_scale_ = s_attn;
         enabled_ = (s_attn != 0.0f);
         generation_++;
-        std::vector<float> zero_v((size_t)std::max(1, res_bank_.hidden_dim), 0.0f);
+        const int d = std::max(1, res_bank_.hidden_dim);
         for (int layer : res_bank_.layers) {
             auto it_d = res_dirs_.find(layer);
             auto it_s = res_base_scales_.find(layer);
-            float s = (it_s != res_base_scales_.end()) ? (it_s->second * s_attn) : 0.0f;
-            if (s > 7.99f) s = 7.99f;
-            if (s < -7.99f) s = -7.99f;
-            const float* v = (it_d != res_dirs_.end() && (int)it_d->second.size() == res_bank_.hidden_dim)
-                             ? it_d->second.data() : zero_v.data();
-            update_residual_layer(layer, v, s);
+            if (it_d == res_dirs_.end() || it_s == res_base_scales_.end() || it_s->second.empty()) {
+                update_residual_layer(layer, 0, nullptr, nullptr);
+                continue;
+            }
+            int r = std::min((int)it_s->second.size(), res_bank_.max_rank);
+            if ((int)it_d->second.size() < r * d) {
+                update_residual_layer(layer, 0, nullptr, nullptr);
+                continue;
+            }
+            std::vector<float> sc((size_t)r);
+            for (int k = 0; k < r; ++k) {
+                float v = it_s->second[(size_t)k] * s_attn;
+                if (v > 7.99f) v = 7.99f;
+                if (v < -7.99f) v = -7.99f;
+                sc[(size_t)k] = v;
+            }
+            auto it_gt = res_gate_taus_.find(layer);
+            auto it_gb = res_gate_inv_betas_.find(layer);
+            const float* gt = (it_gt != res_gate_taus_.end() && (int)it_gt->second.size() >= r) ? it_gt->second.data() : nullptr;
+            const float* gb = (it_gb != res_gate_inv_betas_.end() && (int)it_gb->second.size() >= r) ? it_gb->second.data() : nullptr;
+            update_residual_layer(layer, r, it_d->second.data(), sc.data(), gt, gb);
         }
         return;
     }
@@ -738,15 +753,20 @@ void AblitRuntime::unregister_residual_bank(void* bank) {
     }
 }
 
-bool AblitRuntime::update_residual_layer(int layer, const float* unit_v, float scale) {
+bool AblitRuntime::update_residual_layer(int layer, int rank, const float* unit_vs, const float* scales,
+                                         const float* gate_taus, const float* gate_inv_betas) {
     if (!has_residual_bank()) return false;
-    return res_bank_.update_fn(res_bank_.bank, res_bank_.adapter_idx, layer, unit_v, scale);
+    return res_bank_.update_fn(res_bank_.bank, res_bank_.adapter_idx, layer, rank, unit_vs, scales, gate_taus, gate_inv_betas);
 }
 
 void AblitRuntime::set_residual_profile(const std::map<int, std::vector<float>>& unit_dirs,
-                                        const std::map<int, float>& base_scales) {
+                                        const std::map<int, std::vector<float>>& base_scales,
+                                        const std::map<int, std::vector<float>>& gate_taus,
+                                        const std::map<int, std::vector<float>>& gate_inv_betas) {
     res_dirs_ = unit_dirs;
     res_base_scales_ = base_scales;
+    res_gate_taus_ = gate_taus;
+    res_gate_inv_betas_ = gate_inv_betas;
 }
 
 

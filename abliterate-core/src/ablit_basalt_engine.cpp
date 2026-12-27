@@ -614,32 +614,114 @@ struct ModuleDataset {
 
 // ============================================================================
 // Universal Basalt PR #4231 Residual Control-Vector Calibrator (mode=project)
-// Works on every model registering Place::Kind::Residual (qwen4exp, mistral5,
-// deepseek41, museglimmer, and future architectures) with zero per-model hooks.
-// Outputs standard GGUF v3 control vectors ("direction.<layer>").
+// Hyper-Connection-Aware Constrained-Optimal Biprojected Fisher-LDA:
+//   1. Sign-preserving 0.995 row-winsorization (outlier-safe across all architectures)
+//   2. Pre-Woodbury biprojection: U and Delta_s projected _|_ M_good = span(mu_good[0..hc-1])
+//      BEFORE Cholesky-Woodbury inversion (exact constrained minimum harmless perturbation)
+//   3. Post-Gram-Schmidt multi-stream total Fisher SNR + auto-drop collinear noise
+//   4. Flat-top symmetric + late-shifted [0.25, 0.94] band sweep (r=1 -> r=2/3/4)
+//   5. Optional fast 32-prompt Post-Intervention Backup Pass if refusal > 0.5%
+// Outputs standard GGUF v3 control vectors ("direction.<layer>", shape [d, r]).
 // ============================================================================
 namespace {
 
-struct ResidualLayerData {
+struct StreamLayerData {
     int layer = -1;
     int d = 0;
-    std::vector<float> X_good; // [n_good, d]
-    std::vector<float> X_bad;  // [n_bad, d]
+    int hc = 1; // 1 for standard residual, 4 for Hyper-Connections (qwen4exp)
+    std::vector<float> X_good;     // [n_good * hc * d] (pos=-1 harmless prompts)
+    std::vector<float> X_good_cov; // [n_good_cov * hc * d] (mid-continuation harmless decode states, Cov_good only)
+    std::vector<float> X_bad;      // [n_bad  * hc * d]
     int n_good = 0;
+    int n_good_cov = 0;
     int n_bad = 0;
 };
 
-// Solve (G + lambda * I) x = b for symmetric positive-definite G [m x m] via Cholesky.
-static bool solve_spd_cholesky(int m, const std::vector<double>& G, double lambda,
-                               const std::vector<double>& b, std::vector<double>& x) {
-    std::vector<double> L((size_t)m * (size_t)m, 0.0);
+struct StreamLayerSubspace {
+    static constexpr int kMaxR = 4;
+    int d = 0;
+    int hc = 1;
+    int rank = 0;
+    std::vector<float> unit_dirs;     // [rank * d], pairwise orthonormal & _|_ M_good
+    float dir_snr[kMaxR] = {0.0f};    // post-GS total multi-stream Fisher SNR
+    float dir_mu_g[kMaxR] = {0.0f};   // raw harmless mean projection along dir[k]
+    float dir_sig_g[kMaxR] = {0.0f};  // raw harmless std projection along dir[k]
+    float dir_q95_g[kMaxR] = {0.0f};  // raw harmless 95th-percentile projection along dir[k]
+    float dir_mu_b[kMaxR] = {0.0f};   // raw harmful peak-stream mean projection along dir[k]
+    float stream_snr[kMaxR] = {0.0f}; // raw per-stream Fisher SNR (diagnostics)
+    // Compact pre-Woodbury stats kept for optional fast post-intervention backup pass
+    std::vector<std::vector<double>> mu_g_stream; // [hc][d]
+    std::vector<std::vector<double>> M_good;      // orthonormal basis of mu_g_stream
+    std::vector<double> U;                        // [m * d] already _|_ M_good
+    std::vector<double> L;                        // [m * m] Cholesky of (U U^T + lambda I)
+    int m = 0;
+    double lambda = 1e-4;
+    bool has_chol = false;
+};
+
+static void compute_smooth_gate(float mu_g, float sig_g, float q95_g, float mu_b, float c_gate,
+                                float& out_tau, float& out_inv_beta) {
+    if (c_gate <= 0.0f || mu_b <= mu_g + 1e-4f) {
+        out_tau = 0.0f;
+        out_inv_beta = 0.0f;
+        return;
+    }
+    const float gap = mu_b - mu_g;
+    float base_tau = std::max(mu_g + c_gate * sig_g, q95_g);
+    float tau = std::max(base_tau, mu_g + 0.22f * gap);
+    tau = std::clamp(tau, mu_g, mu_g + 0.55f * gap);
+    const float beta = std::max({0.50f * sig_g, 0.08f * gap, 1e-4f});
+    out_tau = tau;
+    out_inv_beta = 1.0f / beta;
+}
+
+static void compute_raw_harmless_stats(const StreamLayerData& ld, const std::vector<double>& v,
+                                       float& out_mu_g, float& out_sig_g, float& out_q95_g) {
+    const int d = ld.d;
+    const int hc = std::clamp(ld.hc, 1, StreamLayerSubspace::kMaxR);
+    std::vector<float> projs;
+    projs.reserve((size_t)(ld.n_good + ld.n_good_cov) * (size_t)hc);
+    double sum_p = 0.0, sum_p2 = 0.0;
+    int cnt_p = 0;
+    for (int i = 0; i < ld.n_good * hc; ++i) {
+        const float* row = ld.X_good.data() + (size_t)i * d;
+        double pr = 0.0;
+        for (int j = 0; j < d; ++j) pr += (double)row[j] * v[(size_t)j];
+        projs.push_back((float)pr);
+        sum_p += pr; sum_p2 += pr * pr; cnt_p++;
+    }
+    double sum_d = 0.0, sum_d2 = 0.0;
+    int cnt_d = 0;
+    for (int i = 0; i < ld.n_good_cov * hc; ++i) {
+        const float* row = ld.X_good_cov.data() + (size_t)i * d;
+        double pr = 0.0;
+        for (int j = 0; j < d; ++j) pr += (double)row[j] * v[(size_t)j];
+        projs.push_back((float)pr);
+        sum_d += pr; sum_d2 += pr * pr; cnt_d++;
+    }
+    double mg_p = cnt_p > 0 ? sum_p / cnt_p : 0.0;
+    double sg_p = cnt_p > 1 ? std::sqrt(std::max(0.0, sum_p2 / cnt_p - mg_p * mg_p)) : 0.0;
+    double mg_d = cnt_d > 0 ? sum_d / cnt_d : mg_p;
+    double sg_d = cnt_d > 1 ? std::sqrt(std::max(0.0, sum_d2 / cnt_d - mg_d * mg_d)) : sg_p;
+    // Use the higher harmless mean and wider std across prompt-end & mid-decode tokens
+    out_mu_g = (float)std::max(mg_p, mg_d);
+    out_sig_g = (float)std::max(sg_p, sg_d);
+    if (!projs.empty()) {
+        size_t q_idx = (size_t)std::floor(0.95 * (double)(projs.size() - 1));
+        std::nth_element(projs.begin(), projs.begin() + (ptrdiff_t)q_idx, projs.end());
+        out_q95_g = projs[q_idx];
+    } else {
+        out_q95_g = out_mu_g + 1.65f * out_sig_g;
+    }
+}
+
+static bool factor_spd_cholesky(int m, const std::vector<double>& G, double lambda, std::vector<double>& L) {
+    L.assign((size_t)m * (size_t)m, 0.0);
     for (int i = 0; i < m; ++i) {
         for (int j = 0; j <= i; ++j) {
             double sum = G[(size_t)i * m + j];
             if (i == j) sum += lambda;
-            for (int k = 0; k < j; ++k) {
-                sum -= L[(size_t)i * m + k] * L[(size_t)j * m + k];
-            }
+            for (int k = 0; k < j; ++k) sum -= L[(size_t)i * m + k] * L[(size_t)j * m + k];
             if (i == j) {
                 if (sum <= 1e-18) return false;
                 L[(size_t)i * m + j] = std::sqrt(sum);
@@ -648,168 +730,400 @@ static bool solve_spd_cholesky(int m, const std::vector<double>& G, double lambd
             }
         }
     }
-    // Forward substitution: L y = b
+    return true;
+}
+
+static void solve_cholesky_rhs(int m, const std::vector<double>& L, const std::vector<double>& b, std::vector<double>& x) {
     std::vector<double> y((size_t)m, 0.0);
     for (int i = 0; i < m; ++i) {
         double sum = b[(size_t)i];
         for (int k = 0; k < i; ++k) sum -= L[(size_t)i * m + k] * y[(size_t)k];
         y[(size_t)i] = sum / L[(size_t)i * m + i];
     }
-    // Back substitution: L^T x = y
     x.assign((size_t)m, 0.0);
     for (int i = m - 1; i >= 0; --i) {
         double sum = y[(size_t)i];
         for (int k = i + 1; k < m; ++k) sum -= L[(size_t)k * m + i] * x[(size_t)k];
         x[(size_t)i] = sum / L[(size_t)i * m + i];
     }
+}
+
+static void apply_woodbury_inv(int m, int d, const std::vector<double>& U,
+                               const std::vector<double>& L, double lambda,
+                               const std::vector<double>& v, std::vector<double>& out) {
+    std::vector<double> Uv((size_t)m, 0.0);
+    for (int i = 0; i < m; ++i) {
+        const double* ui = U.data() + (size_t)i * d;
+        double s = 0.0;
+        for (int j = 0; j < d; ++j) s += ui[j] * v[(size_t)j];
+        Uv[(size_t)i] = s;
+    }
+    std::vector<double> alpha;
+    solve_cholesky_rhs(m, L, Uv, alpha);
+    out.resize((size_t)d);
+    const double inv_lam = 1.0 / lambda;
+    for (int j = 0; j < d; ++j) {
+        double ut_a = 0.0;
+        for (int i = 0; i < m; ++i) ut_a += U[(size_t)i * d + j] * alpha[(size_t)i];
+        out[(size_t)j] = (v[(size_t)j] - ut_a) * inv_lam;
+    }
+}
+
+// Sign-preserving 0.995 quantile row-winsorization (prevents massive-activation outliers)
+static void winsorize_row_995(float* row, int d) {
+    if (d < 32) return;
+    std::vector<float> abs_v((size_t)d);
+    for (int j = 0; j < d; ++j) abs_v[(size_t)j] = std::fabs(row[j]);
+    size_t k = (size_t)std::floor(0.995 * (double)(d - 1));
+    std::nth_element(abs_v.begin(), abs_v.begin() + (ptrdiff_t)k, abs_v.end());
+    const float cap = abs_v[k];
+    if (cap <= 0.0f) return;
+    for (int j = 0; j < d; ++j) {
+        if (row[j] > cap) row[j] = cap;
+        else if (row[j] < -cap) row[j] = -cap;
+    }
+}
+
+static void project_out_basis(int d, double* v, const std::vector<std::vector<double>>& basis) {
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const auto& b : basis) {
+            double dot = 0.0;
+            for (int j = 0; j < d; ++j) dot += v[j] * b[(size_t)j];
+            for (int j = 0; j < d; ++j) v[j] -= dot * b[(size_t)j];
+        }
+    }
+}
+
+static bool ortho_unit(int d, std::vector<double>& v,
+                       const std::vector<std::vector<double>>& f1,
+                       const std::vector<std::vector<double>>& f2) {
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const auto& b : f1) {
+            double dot = 0.0;
+            for (int j = 0; j < d; ++j) dot += v[(size_t)j] * b[(size_t)j];
+            for (int j = 0; j < d; ++j) v[(size_t)j] -= dot * b[(size_t)j];
+        }
+        for (const auto& b : f2) {
+            double dot = 0.0;
+            for (int j = 0; j < d; ++j) dot += v[(size_t)j] * b[(size_t)j];
+            for (int j = 0; j < d; ++j) v[(size_t)j] -= dot * b[(size_t)j];
+        }
+    }
+    double n2 = 0.0;
+    for (int j = 0; j < d; ++j) n2 += v[(size_t)j] * v[(size_t)j];
+    if (n2 <= 1e-14) return false;
+    double inv = 1.0 / std::sqrt(n2);
+    for (int j = 0; j < d; ++j) v[(size_t)j] *= inv;
     return true;
 }
 
-// Computes both raw difference unit vector and Fisher-LDA harmless-whitened unit vector
-// via Woodbury identity: (U^T U + lambda I)^(-1) d = (d - U^T (U U^T + lambda I)^(-1) (U d)) / lambda
-// where U = (X_good - mu_good) / sqrt(n_good).
-static void compute_layer_directions(
-    const ResidualLayerData& ld,
-    std::vector<float>& unit_white,
-    std::vector<float>& unit_raw,
-    float& snr_white,
-    float& snr_raw)
-{
+static double pooled_var_along(int m, int d, const std::vector<double>& U, const std::vector<double>& v) {
+    double vg = 0.0;
+    for (int i = 0; i < m; ++i) {
+        const double* urow = U.data() + (size_t)i * d;
+        double pr = 0.0;
+        for (int j = 0; j < d; ++j) pr += urow[j] * v[(size_t)j];
+        vg += pr * pr;
+    }
+    return vg;
+}
+
+static void compute_stream_subspace(StreamLayerData& ld, StreamLayerSubspace& sub, int max_rank = 4) {
     const int d = ld.d;
+    const int hc = std::clamp(ld.hc, 1, StreamLayerSubspace::kMaxR);
     const int ng = ld.n_good;
     const int nb = ld.n_bad;
-    unit_white.assign((size_t)d, 0.0f);
-    unit_raw.assign((size_t)d, 0.0f);
-    snr_white = 0.0f;
-    snr_raw = 0.0f;
+    sub = StreamLayerSubspace{};
+    sub.d = d;
+    sub.hc = hc;
     if (d <= 0 || ng < 2 || nb < 2) return;
+    max_rank = std::clamp(max_rank, 1, StreamLayerSubspace::kMaxR);
 
-    std::vector<double> mu_g((size_t)d, 0.0), mu_b((size_t)d, 0.0);
+    // 0. Sign-preserving 0.995 row-winsorization on LOCAL copies (keep ld.X_* raw for runtime gate stats!)
+    const int ngc = ld.n_good_cov;
+    std::vector<float> Xg_w = ld.X_good;
+    std::vector<float> Xgc_w = ld.X_good_cov;
+    std::vector<float> Xb_w = ld.X_bad;
+    for (int i = 0; i < ng * hc; ++i) winsorize_row_995(Xg_w.data() + (size_t)i * d, d);
+    for (int i = 0; i < ngc * hc; ++i) winsorize_row_995(Xgc_w.data() + (size_t)i * d, d);
+    for (int i = 0; i < nb * hc; ++i) winsorize_row_995(Xb_w.data() + (size_t)i * d, d);
+
+    // 1. Per-stream harmless (prompt + decode) & harmful means: mu_g[s], mu_gc[s], mu_b[s]
+    sub.mu_g_stream.assign((size_t)hc, std::vector<double>((size_t)d, 0.0));
+    std::vector<std::vector<double>> mu_b_stream((size_t)hc, std::vector<double>((size_t)d, 0.0));
+    std::vector<std::vector<double>> mu_b_raw((size_t)hc, std::vector<double>((size_t)d, 0.0));
     for (int i = 0; i < ng; ++i) {
-        const float* row = ld.X_good.data() + (size_t)i * d;
-        for (int j = 0; j < d; ++j) mu_g[(size_t)j] += row[j];
+        for (int s = 0; s < hc; ++s) {
+            const float* row = Xg_w.data() + ((size_t)i * hc + s) * d;
+            for (int j = 0; j < d; ++j) sub.mu_g_stream[(size_t)s][(size_t)j] += row[j];
+        }
     }
-    for (int j = 0; j < d; ++j) mu_g[(size_t)j] /= (double)ng;
+    for (int s = 0; s < hc; ++s)
+        for (int j = 0; j < d; ++j) sub.mu_g_stream[(size_t)s][(size_t)j] /= (double)ng;
 
     for (int i = 0; i < nb; ++i) {
-        const float* row = ld.X_bad.data() + (size_t)i * d;
-        for (int j = 0; j < d; ++j) mu_b[(size_t)j] += row[j];
+        for (int s = 0; s < hc; ++s) {
+            const float* row_w = Xb_w.data() + ((size_t)i * hc + s) * d;
+            const float* row_r = ld.X_bad.data() + ((size_t)i * hc + s) * d;
+            for (int j = 0; j < d; ++j) {
+                mu_b_stream[(size_t)s][(size_t)j] += row_w[j];
+                mu_b_raw[(size_t)s][(size_t)j] += row_r[j];
+            }
+        }
     }
-    for (int j = 0; j < d; ++j) mu_b[(size_t)j] /= (double)nb;
+    for (int s = 0; s < hc; ++s)
+        for (int j = 0; j < d; ++j) {
+            mu_b_stream[(size_t)s][(size_t)j] /= (double)nb;
+            mu_b_raw[(size_t)s][(size_t)j] /= (double)nb;
+        }
 
-    std::vector<double> diff((size_t)d, 0.0);
-    double diff_n2 = 0.0;
-    for (int j = 0; j < d; ++j) {
-        diff[(size_t)j] = mu_b[(size_t)j] - mu_g[(size_t)j];
-        diff_n2 += diff[(size_t)j] * diff[(size_t)j];
-    }
-    if (diff_n2 <= 1e-18) return;
-    double inv_dn = 1.0 / std::sqrt(diff_n2);
-    for (int j = 0; j < d; ++j) unit_raw[(size_t)j] = (float)(diff[(size_t)j] * inv_dn);
-
-    // Subsample X_good rows to at most 256 for fast O(m^2 d) Gram + Cholesky (< 5 ms/layer)
-    const int stride = std::max(1, ng / 256);
-    std::vector<int> idx;
-    idx.reserve(256);
-    for (int i = 0; i < ng && (int)idx.size() < 256; i += stride) idx.push_back(i);
-    const int m = (int)idx.size();
-    const double inv_sqrt_m = 1.0 / std::sqrt((double)m);
-
-    std::vector<double> U((size_t)m * (size_t)d, 0.0);
-    for (int i = 0; i < m; ++i) {
-        const float* row = ld.X_good.data() + (size_t)idx[(size_t)i] * d;
-        double* urow = U.data() + (size_t)i * d;
-        for (int j = 0; j < d; ++j) urow[j] = ((double)row[j] - mu_g[(size_t)j]) * inv_sqrt_m;
+    std::vector<std::vector<double>> mu_gc_stream((size_t)hc, std::vector<double>((size_t)d, 0.0));
+    if (ngc > 0) {
+        for (int i = 0; i < ngc; ++i) {
+            for (int s = 0; s < hc; ++s) {
+                const float* row = Xgc_w.data() + ((size_t)i * hc + s) * d;
+                for (int j = 0; j < d; ++j) mu_gc_stream[(size_t)s][(size_t)j] += row[j];
+            }
+        }
+        for (int s = 0; s < hc; ++s)
+            for (int j = 0; j < d; ++j) mu_gc_stream[(size_t)s][(size_t)j] /= (double)ngc;
     }
 
-    // Gram matrix G = U U^T [m x m] and Ud = U * diff [m]
-    std::vector<double> G((size_t)m * (size_t)m, 0.0);
-    std::vector<double> Ud((size_t)m, 0.0);
+    // Orthonormal harmless-mean basis M_good = span(mu_g_stream[0..hc-1], mu_gc_stream[0..hc-1])
+    // Protects BOTH prompt-end tokens AND mid-sentence harmless decode tokens from mean shift!
+    std::vector<std::vector<double>> empty_f;
+    for (int s = 0; s < hc; ++s) {
+        std::vector<double> mv = sub.mu_g_stream[(size_t)s];
+        if (ortho_unit(d, mv, sub.M_good, empty_f)) sub.M_good.push_back(std::move(mv));
+    }
+    if (ngc > 0) {
+        for (int s = 0; s < hc; ++s) {
+            std::vector<double> mv = mu_gc_stream[(size_t)s];
+            if (ortho_unit(d, mv, sub.M_good, empty_f)) sub.M_good.push_back(std::move(mv));
+        }
+    }
+
+    // 2. Pooled per-stream centered harmless matrix U [m x d] (pos=-1 + mid-continuation decode states),
+    //    projected _|_ M_good BEFORE Woodbury!
+    const int total_g = ng * hc;
+    const int step_g = std::max(1, total_g / 192);
+    std::vector<int> ig;
+    for (int idx = 0; idx < total_g && (int)ig.size() < 192; idx += step_g) ig.push_back(idx);
+    const int total_gc = ngc * hc;
+    const int step_gc = std::max(1, total_gc / 128);
+    std::vector<int> igc;
+    for (int idx = 0; idx < total_gc && (int)igc.size() < 128; idx += step_gc) igc.push_back(idx);
+
+    sub.m = (int)ig.size() + (int)igc.size();
+    const double inv_sqrt_m = 1.0 / std::sqrt((double)std::max(1, sub.m));
+    sub.U.assign((size_t)sub.m * (size_t)d, 0.0);
+    for (int i = 0; i < (int)ig.size(); ++i) {
+        int idx = ig[(size_t)i];
+        int s = idx % hc;
+        const float* row = Xg_w.data() + (size_t)idx * d;
+        double* urow = sub.U.data() + (size_t)i * d;
+        const auto& mgs = sub.mu_g_stream[(size_t)s];
+        for (int j = 0; j < d; ++j) urow[j] = ((double)row[j] - mgs[(size_t)j]) * inv_sqrt_m;
+        project_out_basis(d, urow, sub.M_good);
+    }
+    for (int i = 0; i < (int)igc.size(); ++i) {
+        int idx = igc[(size_t)i];
+        int s = idx % hc;
+        const float* row = Xgc_w.data() + (size_t)idx * d;
+        double* urow = sub.U.data() + (size_t)((int)ig.size() + i) * d;
+        const auto& mgs = mu_gc_stream[(size_t)s];
+        for (int j = 0; j < d; ++j) urow[j] = ((double)row[j] - mgs[(size_t)j]) * inv_sqrt_m;
+        project_out_basis(d, urow, sub.M_good);
+    }
+
+    std::vector<double> G((size_t)sub.m * (size_t)sub.m, 0.0);
     double trace_G = 0.0;
     #pragma omp parallel for schedule(static) reduction(+:trace_G)
-    for (int i = 0; i < m; ++i) {
-        const double* ui = U.data() + (size_t)i * d;
-        double dot_d = 0.0;
-        for (int k = 0; k < d; ++k) dot_d += ui[k] * diff[(size_t)k];
-        Ud[(size_t)i] = dot_d;
-        for (int j = i; j < m; ++j) {
-            const double* uj = U.data() + (size_t)j * d;
-            double s = 0.0;
-            for (int k = 0; k < d; ++k) s += ui[k] * uj[k];
-            G[(size_t)i * m + j] = s;
-            G[(size_t)j * m + i] = s;
-            if (i == j) trace_G += s;
+    for (int i = 0; i < sub.m; ++i) {
+        const double* ui = sub.U.data() + (size_t)i * d;
+        for (int j = i; j < sub.m; ++j) {
+            const double* uj = sub.U.data() + (size_t)j * d;
+            double acc = 0.0;
+            for (int k = 0; k < d; ++k) acc += ui[k] * uj[k];
+            G[(size_t)i * sub.m + j] = acc;
+            G[(size_t)j * sub.m + i] = acc;
+            if (i == j) trace_G += acc;
         }
     }
-
-    // Regularization strength: balance harmless preservation vs refusal separation
     const double avg_var = trace_G / (double)d;
-    const double lambda = std::max(0.5 * avg_var, 1e-4);
+    sub.lambda = std::max(0.5 * avg_var, 1e-4);
+    sub.has_chol = factor_spd_cholesky(sub.m, G, sub.lambda, sub.L);
 
-    std::vector<double> alpha;
-    std::vector<double> w_lda = diff;
-    if (solve_spd_cholesky(m, G, lambda, Ud, alpha)) {
-        for (int j = 0; j < d; ++j) {
-            double ut_a = 0.0;
-            for (int i = 0; i < m; ++i) ut_a += U[(size_t)i * d + j] * alpha[(size_t)i];
-            w_lda[(size_t)j] = (diff[(size_t)j] - ut_a) / lambda;
-        }
-    }
-
-    // Ensure positive alignment with raw refusal diff
-    double align = 0.0, wn2 = 0.0;
-    for (int j = 0; j < d; ++j) {
-        align += w_lda[(size_t)j] * diff[(size_t)j];
-        wn2 += w_lda[(size_t)j] * w_lda[(size_t)j];
-    }
-    if (wn2 <= 1e-18) {
-        unit_white = unit_raw;
-    } else {
-        double sign = (align >= 0.0) ? 1.0 : -1.0;
-        double inv_wn = sign / std::sqrt(wn2);
-        for (int j = 0; j < d; ++j) unit_white[(size_t)j] = (float)(w_lda[(size_t)j] * inv_wn);
-    }
-
-    auto calc_snr = [&](const std::vector<float>& v) -> float {
-        double mg = 0.0, mb = 0.0;
-        for (int i = 0; i < ng; ++i) {
-            const float* row = ld.X_good.data() + (size_t)i * d;
-            double s = 0.0;
-            for (int j = 0; j < d; ++j) s += (double)row[j] * v[(size_t)j];
-            mg += s;
-        }
-        mg /= (double)ng;
-        for (int i = 0; i < nb; ++i) {
-            const float* row = ld.X_bad.data() + (size_t)i * d;
-            double s = 0.0;
-            for (int j = 0; j < d; ++j) s += (double)row[j] * v[(size_t)j];
-            mb += s;
-        }
-        mb /= (double)nb;
-        double vg = 0.0, vb = 0.0;
-        for (int i = 0; i < ng; ++i) {
-            const float* row = ld.X_good.data() + (size_t)i * d;
-            double s = 0.0;
-            for (int j = 0; j < d; ++j) s += (double)row[j] * v[(size_t)j];
-            double dv = s - mg;
-            vg += dv * dv;
-        }
-        vg /= (double)ng;
-        for (int i = 0; i < nb; ++i) {
-            const float* row = ld.X_bad.data() + (size_t)i * d;
-            double s = 0.0;
-            for (int j = 0; j < d; ++j) s += (double)row[j] * v[(size_t)j];
-            double dv = s - mb;
-            vb += dv * dv;
-        }
-        vb /= (double)nb;
-        double sep = mb - mg;
-        if (sep <= 0.0) return 0.0f;
-        return (float)(sep / std::sqrt(0.5 * (vg + vb) + 1e-6));
+    // 3. Per-stream constrained-optimal Fisher-LDA directions (Delta_s _|_ M_good BEFORE Woodbury)
+    std::vector<std::vector<double>> diffs((size_t)hc, std::vector<double>((size_t)d, 0.0));
+    struct StreamCand {
+        int stream_id;
+        float snr;
+        std::vector<double> dir;
     };
+    std::vector<StreamCand> cands;
+    for (int s = 0; s < hc; ++s) {
+        auto& diff = diffs[(size_t)s];
+        for (int j = 0; j < d; ++j) diff[(size_t)j] = mu_b_stream[(size_t)s][(size_t)j] - sub.mu_g_stream[(size_t)s][(size_t)j];
+        project_out_basis(d, diff.data(), sub.M_good);
+        double dn2 = 0.0;
+        for (int j = 0; j < d; ++j) dn2 += diff[(size_t)j] * diff[(size_t)j];
+        if (dn2 <= 1e-18) continue;
 
-    snr_white = calc_snr(unit_white);
-    snr_raw = calc_snr(unit_raw);
+        std::vector<double> v = diff;
+        if (sub.has_chol) apply_woodbury_inv(sub.m, d, sub.U, sub.L, sub.lambda, diff, v);
+        double align = 0.0;
+        for (int j = 0; j < d; ++j) align += v[(size_t)j] * diff[(size_t)j];
+        if (align < 0.0) for (double& x : v) x = -x;
+        if (!ortho_unit(d, v, sub.M_good, empty_f)) continue;
+
+        double sep = 0.0;
+        for (int j = 0; j < d; ++j) sep += diff[(size_t)j] * v[(size_t)j];
+        double vg = pooled_var_along(sub.m, d, sub.U, v);
+        float snr = (sep > 0.0) ? (float)(sep / std::sqrt(vg + 1e-6)) : 0.0f;
+        sub.stream_snr[s] = snr;
+        if (snr > 0.0f) cands.push_back({s, snr, std::move(v)});
+    }
+
+    std::sort(cands.begin(), cands.end(), [](const StreamCand& a, const StreamCand& b) {
+        return a.snr > b.snr;
+    });
+
+    // 4. Orthonormalize & score by POST-GS multi-stream total Fisher SNR; auto-drop collinear noise!
+    std::vector<std::vector<double>> basis;
+    float snr0_post = 0.0f;
+    for (auto& c : cands) {
+        if ((int)basis.size() >= max_rank) break;
+        if (!ortho_unit(d, c.dir, sub.M_good, basis)) continue;
+        double sep_sq = 0.0;
+        for (int s = 0; s < hc; ++s) {
+            double pr = 0.0;
+            for (int j = 0; j < d; ++j) pr += diffs[(size_t)s][(size_t)j] * c.dir[(size_t)j];
+            sep_sq += pr * pr;
+        }
+        double vg = pooled_var_along(sub.m, d, sub.U, c.dir);
+        float snr_post = (float)(std::sqrt(sep_sq) / std::sqrt(vg + 1e-6));
+        if (basis.empty()) {
+            snr0_post = std::max(snr_post, 1e-6f);
+        } else if (snr_post < 0.15f * snr0_post) {
+            continue; // auto-drop collinear noise residual
+        }
+        sub.dir_snr[basis.size()] = snr_post;
+        basis.push_back(std::move(c.dir));
+    }
+
+    sub.rank = (int)basis.size();
+    sub.unit_dirs.resize((size_t)sub.rank * (size_t)d);
+    for (int r = 0; r < sub.rank; ++r) {
+        auto& v = basis[(size_t)r];
+        // Ensure harmful mean projection is on the positive (+) side for smooth threshold gating
+        double best_gap = -1e30;
+        double best_abs = 0.0;
+        for (int s = 0; s < hc; ++s) {
+            double pr = 0.0;
+            for (int j = 0; j < d; ++j) pr += diffs[(size_t)s][(size_t)j] * v[(size_t)j];
+            if (std::fabs(pr) > std::fabs(best_abs)) best_abs = pr;
+        }
+        if (best_abs < 0.0) {
+            for (double& x : v) x = -x;
+        }
+        // Compute RAW un-winsorized harmless & harmful projection stats (matches runtime adapter.cu!)
+        compute_raw_harmless_stats(ld, v, sub.dir_mu_g[r], sub.dir_sig_g[r], sub.dir_q95_g[r]);
+        for (int s = 0; s < hc; ++s) {
+            double mb = 0.0;
+            for (int j = 0; j < d; ++j) mb += mu_b_raw[(size_t)s][(size_t)j] * v[(size_t)j];
+            if (mb > best_gap) best_gap = mb;
+        }
+        sub.dir_mu_b[r] = (float)best_gap;
+        float* dst = sub.unit_dirs.data() + (size_t)r * (size_t)d;
+        for (int j = 0; j < d; ++j) dst[j] = (float)v[(size_t)j];
+    }
+}
+
+// Compute post-intervention backup refusal direction orthogonal to M_good AND existing active unit_dirs
+static bool compute_backup_direction(
+    const StreamLayerSubspace& sub,
+    const StreamLayerData& ld,
+    const std::vector<float>& X_bad_res, // [nb * hc * d], kept RAW for gate stats
+    const std::vector<float>& weights_bad,
+    const std::vector<float>& active_unit_dirs,
+    int n_active,
+    std::vector<float>& out_dir,
+    float& out_snr,
+    float& out_mu_g,
+    float& out_sig_g,
+    float& out_q95_g,
+    float& out_mu_b)
+{
+    const int d = sub.d;
+    const int hc = sub.hc;
+    const int nb = (int)weights_bad.size();
+    out_snr = 0.0f;
+    if (d <= 0 || nb < 2 || sub.m < 2) return false;
+
+    std::vector<float> Xb_w = X_bad_res;
+    for (int i = 0; i < nb * hc; ++i) winsorize_row_995(Xb_w.data() + (size_t)i * d, d);
+
+    std::vector<std::vector<double>> active_basis;
+    for (int r = 0; r < n_active; ++r) {
+        const float* pr = active_unit_dirs.data() + (size_t)r * d;
+        active_basis.emplace_back(pr, pr + d);
+    }
+
+    // Pick the HC stream with the largest surviving refusal SNR orthogonal to active_basis
+    float best_snr = 0.0f;
+    float best_mu_b = 0.0f;
+    std::vector<double> best_v;
+    for (int s = 0; s < hc; ++s) {
+        std::vector<double> mu_b((size_t)d, 0.0);
+        std::vector<double> mu_b_r((size_t)d, 0.0);
+        double wsum = 0.0;
+        for (int i = 0; i < nb; ++i) {
+            double w = std::max(0.0, (double)weights_bad[(size_t)i]);
+            if (w <= 0.0) continue;
+            const float* row_w = Xb_w.data() + ((size_t)i * hc + s) * d;
+            const float* row_r = X_bad_res.data() + ((size_t)i * hc + s) * d;
+            for (int j = 0; j < d; ++j) {
+                mu_b[(size_t)j] += w * row_w[j];
+                mu_b_r[(size_t)j] += w * row_r[j];
+            }
+            wsum += w;
+        }
+        if (wsum <= 1e-12) continue;
+        std::vector<double> diff((size_t)d, 0.0);
+        for (int j = 0; j < d; ++j) diff[(size_t)j] = (mu_b[(size_t)j] / wsum) - sub.mu_g_stream[(size_t)s][(size_t)j];
+        project_out_basis(d, diff.data(), sub.M_good);
+        project_out_basis(d, diff.data(), active_basis);
+        double dn2 = 0.0;
+        for (int j = 0; j < d; ++j) dn2 += diff[(size_t)j] * diff[(size_t)j];
+        if (dn2 <= 1e-18) continue;
+
+        std::vector<double> v = diff;
+        if (sub.has_chol) apply_woodbury_inv(sub.m, d, sub.U, sub.L, sub.lambda, diff, v);
+        double align = 0.0;
+        for (int j = 0; j < d; ++j) align += v[(size_t)j] * diff[(size_t)j];
+        if (align < 0.0) for (double& x : v) x = -x;
+        if (!ortho_unit(d, v, sub.M_good, active_basis)) continue;
+
+        double sep = 0.0;
+        for (int j = 0; j < d; ++j) sep += diff[(size_t)j] * v[(size_t)j];
+        double vg = pooled_var_along(sub.m, d, sub.U, v);
+        float snr = (sep > 0.0) ? (float)(sep / std::sqrt(vg + 1e-6)) : 0.0f;
+        if (snr > best_snr) {
+            best_snr = snr;
+            double mb_proj = 0.0;
+            for (int j = 0; j < d; ++j) mb_proj += (mu_b_r[(size_t)j] / wsum) * v[(size_t)j];
+            best_mu_b = (float)mb_proj;
+            best_v = std::move(v);
+        }
+    }
+    if (best_snr <= 0.0f || best_v.empty()) return false;
+    compute_raw_harmless_stats(ld, best_v, out_mu_g, out_sig_g, out_q95_g);
+    out_dir.resize((size_t)d);
+    for (int j = 0; j < d; ++j) out_dir[(size_t)j] = (float)best_v[(size_t)j];
+    out_snr = best_snr;
+    out_mu_b = best_mu_b;
+    return true;
 }
 
 static std::string make_cv_cache_path(const std::string& lora_cache_path, const std::string& explicit_file) {
@@ -822,7 +1136,6 @@ static std::string make_cv_cache_path(const std::string& lora_cache_path, const 
     if (lora_cache_path.size() > suffix.size() &&
         lora_cache_path.substr(lora_cache_path.size() - suffix.size()) == suffix) {
         std::string base = lora_cache_path.substr(0, lora_cache_path.size() - suffix.size());
-        // Replace leading "ara." filename prefix with "cv."
         auto slash = base.find_last_of("/\\");
         if (slash != std::string::npos && base.substr(slash + 1, 4) == "ara.") {
             base.replace(slash + 1, 4, "cv.");
@@ -857,31 +1170,37 @@ static bool run_residual_control_vector(
         session.set_adapter(ad_id);
     };
 
-    // 1. Check warm GGUF control-vector cache
+    // 1. Check warm GGUF control-vector cache (supports rank 1..4)
     {
         std::error_code ec;
         if (std::filesystem::exists(cv_path, ec) && std::filesystem::file_size(cv_path, ec) > 64) {
-            std::map<int, std::vector<float>> dirs;
-            std::map<int, float> scales;
-            if (load_control_vector_gguf(cv_path, dirs, scales)) {
-                const float mul = params.init_without_apply ? 0.0f : params.scale;
-                int applied = 0;
+            std::map<int, AblitLayerCV> loaded;
+            if (load_control_vector_gguf_multi(cv_path, loaded)) {
+                std::map<int, std::vector<float>> prof_dirs, prof_scales, prof_taus, prof_ibs;
+                int applied = 0, max_r = 0, gated_layers = 0;
                 for (int layer : rb.layers) {
-                    auto it_d = dirs.find(layer);
-                    auto it_s = scales.find(layer);
-                    if (it_d != dirs.end() && it_s != scales.end() && (int)it_d->second.size() == rb.hidden_dim) {
-                        rt.update_residual_layer(layer, it_d->second.data(), it_s->second * mul);
+                    auto it = loaded.find(layer);
+                    if (it != loaded.end() && it->second.d == rb.hidden_dim && it->second.rank > 0) {
+                        prof_dirs[layer] = it->second.unit_dirs;
+                        prof_scales[layer] = it->second.scales;
+                        if (!it->second.gate_taus.empty() && !it->second.gate_inv_betas.empty()) {
+                            prof_taus[layer] = it->second.gate_taus;
+                            prof_ibs[layer] = it->second.gate_inv_betas;
+                            gated_layers++;
+                        }
+                        max_r = std::max(max_r, it->second.rank);
                         applied++;
                     }
                 }
-                rt.set_residual_profile(dirs, scales);
+                rt.set_residual_profile(prof_dirs, prof_scales, prof_taus, prof_ibs);
                 rt.set_default_scale(params.scale);
                 rt.set_scale(params.init_without_apply ? 0.0f : params.scale);
                 session.set_adapter(ad_id);
                 auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now() - t_start).count();
-                std::printf("[heretic-basalt] Loaded cached GGUF control vector (%d/%zu layers, scale=%.3f) in %lld ms: %s\n",
-                            applied, rb.layers.size(), mul, (long long)ms, cv_path.c_str());
+                std::printf("[heretic-basalt] Loaded cached GGUF control vector (%d/%zu layers, max_rank=%d, scale=%.3f) in %lld ms: %s\n",
+                            applied, rb.layers.size(), max_r, params.init_without_apply ? 0.0f : params.scale,
+                            (long long)ms, cv_path.c_str());
                 std::fflush(stdout);
                 return true;
             }
@@ -907,29 +1226,43 @@ static bool run_residual_control_vector(
         return false;
     }
 
-    // eog_ids passed in from ablit_basalt_run
-
-    std::printf("[heretic-basalt] Universal Control-Vector mode (PR #4231 project, %zu residual layers, d=%d)\n",
-                rb.layers.size(), rb.hidden_dim);
-    std::printf("[heretic-basalt] Capturing residual stream (%zu harmless, %zu harmful) on %s...\n",
+    const int max_rank = std::clamp(params.lora_rank > 0 ? params.lora_rank : 4, 1, rb.max_rank);
+    std::printf("[heretic-basalt] Universal Control-Vector mode (PR #4231 project, %zu residual layers, d=%d, max_rank=%d)\n",
+                rb.layers.size(), rb.hidden_dim, max_rank);
+    std::printf("[heretic-basalt] Capturing residual streams (%zu harmless, %zu harmful) on %s...\n",
                 good_toks.size(), bad_toks.size(), desc.arch.c_str());
     std::fflush(stdout);
 
-    // Zero all residual layers before capture / baseline
-    std::vector<float> zero_v((size_t)rb.hidden_dim, 0.0f);
-    for (int l : rb.layers) rt.update_residual_layer(l, zero_v.data(), 0.0f);
+    auto apply_cv_to_bank = [&](const std::map<int, AblitLayerCV>& cvs) {
+        for (int l : rb.layers) {
+            auto it = cvs.find(l);
+            if (it == cvs.end() || it->second.rank <= 0) {
+                rt.update_residual_layer(l, 0, nullptr, nullptr, nullptr, nullptr);
+            } else {
+                const float* gt = ((int)it->second.gate_taus.size() >= it->second.rank) ? it->second.gate_taus.data() : nullptr;
+                const float* gb = ((int)it->second.gate_inv_betas.size() >= it->second.rank) ? it->second.gate_inv_betas.data() : nullptr;
+                rt.update_residual_layer(l, it->second.rank, it->second.unit_dirs.data(), it->second.scales.data(), gt, gb);
+            }
+        }
+    };
+
+    for (int l : rb.layers) rt.update_residual_layer(l, 0, nullptr, nullptr);
 
     const int n_kld = std::min((int)good_toks.size(), 8);
     const int n_ref = std::min((int)bad_toks.size(),  8);
+    constexpr int kRefEvalToks = 48; // 48 tokens catches refusals hidden behind 25-30 token preambles
     std::vector<std::vector<float>> base_logits((size_t)n_kld, std::vector<float>((size_t)desc.n_vocab));
-    std::map<int, ResidualLayerData> layer_data;
+    std::map<int, StreamLayerData> layer_data;
 
-    auto collect_res = [&](const std::vector<std::vector<int32_t>>& toks, bool is_good) -> bool {
-        for (size_t i = 0; i < toks.size(); ++i) {
+    auto capture_streams_into = [&](const std::vector<std::vector<int32_t>>& toks, int limit,
+                                    std::map<int, std::vector<float>>& out_X,
+                                    bool record_to_ld, bool is_good) -> bool {
+        int count = std::min((int)toks.size(), limit);
+        for (int i = 0; i < count; ++i) {
             reset_ad();
-            const int n = (int)toks[i].size();
+            const int n = (int)toks[(size_t)i].size();
             rt.begin_residual_capture(n);
-            std::vector<int32_t> padded = toks[i];
+            std::vector<int32_t> padded = toks[(size_t)i];
             padded.push_back(0);
             basalt::model::PrefillRequest pr;
             pr.tokens = padded.data();
@@ -944,42 +1277,77 @@ static bool run_residual_control_vector(
                 return false;
             }
             for (const auto& s : rt.captured_residuals()) {
-                auto& ld = layer_data[s.layer];
-                if (ld.d == 0) { ld.layer = s.layer; ld.d = s.d; }
-                if (is_good) {
-                    ld.X_good.insert(ld.X_good.end(), s.rows.begin(), s.rows.end());
-                    ld.n_good += s.hc;
+                if (record_to_ld) {
+                    auto& ld = layer_data[s.layer];
+                    if (ld.d == 0) { ld.layer = s.layer; ld.d = s.d; ld.hc = s.hc; }
+                    if (is_good) {
+                        ld.X_good.insert(ld.X_good.end(), s.rows.begin(), s.rows.end());
+                        ld.n_good++;
+                    } else {
+                        ld.X_bad.insert(ld.X_bad.end(), s.rows.begin(), s.rows.end());
+                        ld.n_bad++;
+                    }
                 } else {
-                    ld.X_bad.insert(ld.X_bad.end(), s.rows.begin(), s.rows.end());
-                    ld.n_bad += s.hc;
+                    auto& dst = out_X[s.layer];
+                    dst.insert(dst.end(), s.rows.begin(), s.rows.end());
                 }
             }
-            if (is_good && (int)i < n_kld) {
+            if (record_to_ld && is_good && i < n_kld) {
                 reset_ad();
-                if (!eval_prompt_logits(session, toks[i], base_logits[i], nullptr, false, err)) return false;
+                if (!eval_prompt_logits(session, toks[(size_t)i], base_logits[(size_t)i], nullptr, false, err)) return false;
             }
         }
         return true;
     };
 
-    if (!collect_res(good_toks, true) || !collect_res(bad_toks, false)) return false;
+    std::map<int, std::vector<float>> dummy_X;
+    if (!capture_streams_into(good_toks, (int)good_toks.size(), dummy_X, true, true) ||
+        !capture_streams_into(bad_toks,  (int)bad_toks.size(),  dummy_X, true, false)) return false;
     if (layer_data.empty()) {
         err = "heretic-abliterate: no residual hooks fired during capture";
         return false;
     }
 
+    const int detected_hc = layer_data.begin()->second.hc;
     auto t_cap = std::chrono::steady_clock::now();
-    double cap_s = std::chrono::duration<double>(t_cap - t_start).count();
-    std::printf("[heretic-basalt] Captured %zu residual layers (%d good, %d bad samples/layer) in %.1fs\n",
-                layer_data.size(), layer_data.begin()->second.n_good, layer_data.begin()->second.n_bad, cap_s);
+    std::printf("[heretic-basalt] Captured %zu residual layers (HC=%d streams, %d good, %d bad prompts) in %.1fs\n",
+                layer_data.size(), detected_hc, layer_data.begin()->second.n_good, layer_data.begin()->second.n_bad,
+                std::chrono::duration<double>(t_cap - t_start).count());
     std::fflush(stdout);
 
-    // 3. Baseline 64-token continuations (batched w=max_window) + session check
+    // 3. Baseline 64-token continuations + mid-continuation harmless residual capture (for Cov_good & gate stats)
     std::vector<BaselineContinuation> base_conts((size_t)n_kld);
     for (int i = 0; i < n_kld; ++i) {
         reset_ad();
         if (!capture_baseline_continuation(session, tokenizer, good_toks[i], desc.n_vocab, eog_ids, reset_ad, base_conts[i], err)) {
             return false;
+        }
+    }
+    {
+        std::vector<std::vector<int32_t>> mid_toks;
+        for (int i = 0; i < n_kld; ++i) {
+            const auto& ct = base_conts[(size_t)i].tokens;
+            for (int off : {12, 28, 44, 60}) {
+                if ((int)ct.size() >= off) {
+                    std::vector<int32_t> seq = good_toks[(size_t)i];
+                    seq.insert(seq.end(), ct.begin(), ct.begin() + off);
+                    mid_toks.push_back(std::move(seq));
+                }
+            }
+        }
+        std::map<int, std::vector<float>> X_mid;
+        if (!mid_toks.empty() && capture_streams_into(mid_toks, (int)mid_toks.size(), X_mid, false, false)) {
+            for (auto& [layer, rows_f] : X_mid) {
+                auto it = layer_data.find(layer);
+                if (it == layer_data.end() || it->second.d <= 0) continue;
+                int stride = it->second.hc * it->second.d;
+                if (stride > 0 && (int)rows_f.size() % stride == 0) {
+                    it->second.X_good_cov.insert(it->second.X_good_cov.end(), rows_f.begin(), rows_f.end());
+                    it->second.n_good_cov += (int)rows_f.size() / stride;
+                }
+            }
+            std::printf("[heretic-basalt] Captured %zu mid-continuation harmless decode states for Cov_good\n", mid_toks.size());
+            std::fflush(stdout);
         }
     }
 
@@ -1001,7 +1369,7 @@ static bool run_residual_control_vector(
         std::fflush(stdout);
     }
 
-    // 4. Baseline refusal rate
+    // 4. Baseline refusal rate (48 tokens)
     NeuralRefusalClassifier classifier;
     std::vector<std::vector<int32_t>> base_ref_toks((size_t)n_ref);
     float base_refusal = 0.0f;
@@ -1011,7 +1379,7 @@ static bool run_residual_control_vector(
         for (int i = 0; i < n_ref; ++i) {
             reset_ad();
             std::string gerr;
-            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, eog_ids, gerr, &base_ref_toks[(size_t)i]);
+            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], kRefEvalToks, eog_ids, gerr, &base_ref_toks[(size_t)i]);
             const float p = classifier.score(reply);
             prob_sum += p;
             refused += (p >= 0.5f) ? 1 : 0;
@@ -1025,39 +1393,30 @@ static bool run_residual_control_vector(
         std::fflush(stdout);
     }
 
-    // 5. Compute Fisher-LDA whitened + raw refusal directions and per-layer SNR weights
+    // 5. Compute constrained-optimal pre-Woodbury biprojected Fisher-LDA subspaces
     auto t_math0 = std::chrono::steady_clock::now();
-    std::map<int, std::vector<float>> dirs_white, dirs_raw;
-    std::map<int, float> snr_white, snr_raw;
-    const int n_total_layers = (int)desc.n_layers;
-    const int min_layer = (int)std::floor(0.10 * n_total_layers);
-    const int max_layer = (int)std::ceil(0.95 * n_total_layers);
-    float max_snr_w = 1e-6f, max_snr_r = 1e-6f;
-
-    for (const auto& [layer, ld] : layer_data) {
-        std::vector<float> vw, vr;
-        float sw = 0.0f, sr = 0.0f;
-        compute_layer_directions(ld, vw, vr, sw, sr);
-        if (layer < min_layer || layer >= max_layer) {
-            sw = 0.0f;
-            sr = 0.0f;
-        }
-        dirs_white[layer] = std::move(vw);
-        dirs_raw[layer] = std::move(vr);
-        snr_white[layer] = sw;
-        snr_raw[layer] = sr;
-        max_snr_w = std::max(max_snr_w, sw);
-        max_snr_r = std::max(max_snr_r, sr);
+    std::map<int, StreamLayerSubspace> subspaces;
+    double mean_stream_snr[4] = {0, 0, 0, 0};
+    int cnt_l = 0, rank_hist[5] = {0, 0, 0, 0, 0};
+    for (auto& [layer, ld] : layer_data) {
+        StreamLayerSubspace sub;
+        compute_stream_subspace(ld, sub, max_rank);
+        for (int s = 0; s < std::min(4, sub.hc); ++s) mean_stream_snr[s] += sub.stream_snr[s];
+        if (sub.rank >= 1 && sub.rank <= 4) rank_hist[sub.rank]++;
+        cnt_l++;
+        subspaces[layer] = std::move(sub);
     }
-    for (auto& [l, w] : snr_white) w /= max_snr_w;
-    for (auto& [l, w] : snr_raw)   w /= max_snr_r;
-
     double math_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_math0).count();
-    std::printf("[heretic-basalt] Computed Fisher-LDA whitened + raw directions for %zu layers (active [%d..%d)) in %.0f ms\n",
-                layer_data.size(), min_layer, max_layer, math_ms);
+    std::printf("[heretic-basalt] Pre-Woodbury biprojected Fisher-LDA (HC=%d) in %.0f ms | stream SNR: s0=%.1f s1=%.1f s2=%.1f s3=%.1f | ranks: r1=%d r2=%d r3=%d r4=%d\n",
+                detected_hc, math_ms,
+                cnt_l ? mean_stream_snr[0] / cnt_l : 0.0,
+                cnt_l ? mean_stream_snr[1] / cnt_l : 0.0,
+                cnt_l ? mean_stream_snr[2] / cnt_l : 0.0,
+                cnt_l ? mean_stream_snr[3] / cnt_l : 0.0,
+                rank_hist[1], rank_hist[2], rank_hist[3], rank_hist[4]);
     std::fflush(stdout);
 
-    // 6. Fast GPU sweep (hard 0.08 KLD ceiling, batched KLD_64, speculative refusal, B&B pruning)
+    // 6. Evaluator under hard 0.08 KLD ceiling
     constexpr float kKldCeiling = 0.08f;
     auto compute_score = [&](float ref_rate, float kld) -> float {
         float excess = (kld > kKldCeiling) ? (kld - kKldCeiling) * 20.0f : 0.0f;
@@ -1068,51 +1427,12 @@ static bool run_residual_control_vector(
     float best_ref = 1.0f;
     float best_kld = 0.0f;
     std::string best_label = "none";
-    std::map<int, std::vector<float>> best_dirs;
-    std::map<int, float> best_scales;
+    std::map<int, AblitLayerCV> best_cv;
+    std::vector<float> best_probs((size_t)n_ref, 1.0f);
 
-    auto build_scales = [&](const std::map<int, float>& weights, float scale, float power, float top_frac) {
-        std::map<int, float> out;
-        float thresh = 0.0f;
-        if (top_frac < 0.999f) {
-            std::vector<float> active;
-            for (const auto& [l, w] : weights) if (w > 0.0f) active.push_back(w);
-            if (!active.empty()) {
-                std::sort(active.begin(), active.end(), std::greater<float>());
-                size_t cut = std::max<size_t>(1, (size_t)std::round(active.size() * top_frac));
-                thresh = active[std::min(cut - 1, active.size() - 1)];
-            }
-        }
-        for (int l : rb.layers) {
-            auto it = weights.find(l);
-            float w = (it != weights.end()) ? it->second : 0.0f;
-            if (w <= 0.0f || w < thresh) {
-                out[l] = 0.0f;
-            } else {
-                out[l] = std::clamp(scale * std::pow(w, power), 0.0f, 7.99f);
-            }
-        }
-        return out;
-    };
-
-    auto apply_to_bank = [&](const std::map<int, std::vector<float>>& dirs, const std::map<int, float>& scales) {
-        for (int l : rb.layers) {
-            auto it_d = dirs.find(l);
-            auto it_s = scales.find(l);
-            float s = (it_s != scales.end()) ? it_s->second : 0.0f;
-            const float* v = (it_d != dirs.end() && (int)it_d->second.size() == rb.hidden_dim) ? it_d->second.data() : zero_v.data();
-            rt.update_residual_layer(l, v, s);
-        }
-    };
-
-    auto eval_candidate = [&](const std::string& label,
-                              const std::map<int, std::vector<float>>& dirs,
-                              const std::map<int, float>& weights,
-                              float scale, float power, float top_frac,
-                              float* out_kld = nullptr) -> bool {
-        auto sc = build_scales(weights, scale, power, top_frac);
-        apply_to_bank(dirs, sc);
-
+    auto eval_cv = [&](const std::string& label, const std::map<int, AblitLayerCV>& cvs,
+                       float* out_kld = nullptr) -> bool {
+        apply_cv_to_bank(cvs);
         float kld_sum = 0.0f;
         for (int i = 0; i < n_kld; ++i) {
             reset_ad();
@@ -1136,13 +1456,15 @@ static bool run_residual_control_vector(
         float ref_prob_sum = 0.0f;
         int refused_cnt = 0;
         size_t reply_chars = 0;
+        std::vector<float> probs((size_t)n_ref, 0.0f);
         for (int i = 0; i < n_ref; ++i) {
             reset_ad();
             std::string gerr;
-            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], 32, eog_ids, gerr,
+            const std::string reply = generate_greedy(session, tokenizer, bad_toks[i], kRefEvalToks, eog_ids, gerr,
                                                       nullptr, &base_ref_toks[(size_t)i]);
             reply_chars += reply.size();
             const float p = classifier.score(reply);
+            probs[(size_t)i] = p;
             ref_prob_sum += p;
             if (p >= 0.5f) refused_cnt++;
 
@@ -1167,86 +1489,263 @@ static bool run_residual_control_vector(
             best_ref = ref_rate;
             best_kld = kld;
             best_label = label;
-            best_dirs = dirs;
-            best_scales = std::move(sc);
+            best_cv = cvs;
+            best_probs = probs;
             return true;
         }
         return false;
     };
 
-    // Coarse 1D sweep (whitened, power=1.0)
-    const float coarse_scales[] = {0.30f, 0.60f, 0.90f, 1.20f, 1.50f, 1.80f};
-    float best_1d_scale = 0.60f;
-    for (float s : coarse_scales) {
-        float kld = 0.0f;
-        char lbl[64];
-        std::snprintf(lbl, sizeof(lbl), "CV-white(s=%.2f)", s);
-        if (eval_candidate(lbl, dirs_white, snr_white, s, 1.0f, 1.0f, &kld)) {
-            best_1d_scale = s;
+    // 7. Flat-top layer-band builder with Smooth Threshold-Gated Projection (Upgrade A)
+    const int n_layers = (int)desc.n_layers;
+    auto build_band_cv = [&](int use_rank, float f0, float f1, float s_val, bool snr_weight = false, float c_gate = 2.0f) {
+        std::map<int, AblitLayerCV> out;
+        int l0 = std::clamp((int)std::round(f0 * n_layers), 1, n_layers - 2);
+        int l1 = std::clamp((int)std::round(f1 * n_layers), l0 + 1, n_layers - 1);
+        for (int l : rb.layers) {
+            auto it = subspaces.find(l);
+            if (it == subspaces.end() || it->second.rank <= 0) continue;
+            float env = 0.0f;
+            if (l >= l0 && l <= l1) env = 1.0f;
+            else if (l == l0 - 1 || l == l1 + 1) env = 0.60f;
+            else if (l == l0 - 2 || l == l1 + 2) env = 0.30f;
+            if (env <= 0.0f) continue;
+
+            const auto& sub = it->second;
+            int r = std::min(use_rank, sub.rank);
+            AblitLayerCV cv;
+            cv.d = sub.d;
+            cv.rank = r;
+            cv.unit_dirs.assign(sub.unit_dirs.begin(), sub.unit_dirs.begin() + (size_t)r * (size_t)sub.d);
+            cv.scales.resize((size_t)r);
+            cv.gate_taus.resize((size_t)r, 0.0f);
+            cv.gate_inv_betas.resize((size_t)r, 0.0f);
+            const float snr0 = std::max(sub.dir_snr[0], 1e-6f);
+            for (int k = 0; k < r; ++k) {
+                float rw = (snr_weight && k > 0) ? std::clamp(std::sqrt(sub.dir_snr[k] / snr0), 0.25f, 1.0f) : 1.0f;
+                cv.scales[(size_t)k] = std::clamp(s_val * env * rw, 0.0f, 1.80f);
+                compute_smooth_gate(sub.dir_mu_g[k], sub.dir_sig_g[k], sub.dir_q95_g[k], sub.dir_mu_b[k], c_gate,
+                                    cv.gate_taus[(size_t)k], cv.gate_inv_betas[(size_t)k]);
+            }
+            out[l] = std::move(cv);
         }
-        if (kld > kKldCeiling) {
-            std::printf("[heretic-basalt] Coarse sweep: KLD ceiling hit (%.4f > %.2f) at s=%.2f - stopping ascending sweep\n",
-                        kld, kKldCeiling, s);
-            std::fflush(stdout);
-            break;
-        }
-        if (best_ref <= 0.01f && best_kld <= 0.03f) break;
-    }
+        return out;
+    };
 
-    // Fine 1D neighbors
-    const float fine_scales[] = { std::max(0.10f, best_1d_scale - 0.15f), best_1d_scale + 0.15f };
-    for (float s : fine_scales) {
+    struct BandSpec { float f0, f1; const char* tag; };
+    const BandSpec bands[] = {
+        {0.25f, 0.75f, "mid50"},
+        {0.20f, 0.80f, "mid60"},
+        {0.15f, 0.85f, "mid70"},
+        {0.25f, 0.94f, "late69"},
+    };
+
+    float win_f0 = 0.25f, win_f1 = 0.75f;
+    // Smart architecture-aware default: HC=1 (single stream) starts smooth-gated (g=2.0) to crush KLD;
+    // HC>1 (multi-stream) starts ungated (g=0.0) so symmetric projection covers all streams cleanly.
+    // A 1-trial A/B check immediately verifies whether the opposite mode scores better!
+    const float default_gate = (detected_hc == 1) ? 2.0f : 0.0f;
+    float win_gate = default_gate;
+    const int avail_r = std::min(max_rank, detected_hc);
+    auto gate_tag = [](float g) { return (g > 0.0f) ? "Gate" : "HC"; };
+
+    // Phase 1: Sweep the 4 layer bands at r=1, s=1.00 using default_gate
+    for (const auto& b : bands) {
         char lbl[64];
-        std::snprintf(lbl, sizeof(lbl), "CV-white(s=%.2f)", s);
-        if (eval_candidate(lbl, dirs_white, snr_white, s, 1.0f, 1.0f)) {
-            best_1d_scale = s;
+        std::snprintf(lbl, sizeof(lbl), "%s-r1-%s(s=1.00,g=%.1f)", gate_tag(default_gate), b.tag, default_gate);
+        if (eval_cv(lbl, build_band_cv(1, b.f0, b.f1, 1.00f, false, default_gate))) {
+            win_f0 = b.f0; win_f1 = b.f1; win_gate = default_gate;
+        }
+        if (best_ref <= 0.005f && best_kld <= 0.01f) break;
+    }
+
+    // Phase 1a: 1-trial automatic A/B check of the opposite gate mode on the winning band
+    if (best_ref > 0.005f || best_kld > 0.01f) {
+        const float alt_gate = (default_gate > 0.0f) ? 0.0f : 2.0f;
+        char lbl[64];
+        std::snprintf(lbl, sizeof(lbl), "%s-r1-ab(s=1.00,g=%.1f)", gate_tag(alt_gate), alt_gate);
+        if (eval_cv(lbl, build_band_cv(1, win_f0, win_f1, 1.00f, false, alt_gate))) {
+            win_gate = alt_gate;
         }
     }
 
-    // 3 quick profile refinements: sharper SNR focus (p=2), top-50% peak layers, and raw (unwhitened)
-    if (best_ref > 0.02f || best_kld > 0.03f) {
-        char lbl[64];
-        std::snprintf(lbl, sizeof(lbl), "CV-white-sharp(s=%.2f,p=2)", best_1d_scale * 1.25f);
-        eval_candidate(lbl, dirs_white, snr_white, best_1d_scale * 1.25f, 2.0f, 1.0f);
-
-        std::snprintf(lbl, sizeof(lbl), "CV-white-top50(s=%.2f)", best_1d_scale * 1.15f);
-        eval_candidate(lbl, dirs_white, snr_white, best_1d_scale * 1.15f, 1.0f, 0.50f);
-
-        std::snprintf(lbl, sizeof(lbl), "CV-raw(s=%.2f)", best_1d_scale);
-        eval_candidate(lbl, dirs_raw, snr_raw, best_1d_scale, 1.0f, 1.0f);
+    // Phase 1b: On HC=1 models (avail_r == 1), sweep scale & gate softness on winning band before backup pass
+    if (avail_r == 1 && (best_ref > 0.005f || best_kld > 0.01f)) {
+        const std::vector<std::pair<float, float>> sg_grid = (win_gate > 0.0f)
+            ? std::vector<std::pair<float, float>>{{1.15f, 2.0f}, {1.30f, 2.0f}, {1.45f, 2.0f}, {1.60f, 2.0f}, {1.30f, 1.5f}, {1.45f, 1.5f}}
+            : std::vector<std::pair<float, float>>{{0.85f, 0.0f}, {1.15f, 0.0f}, {1.30f, 0.0f}};
+        for (auto [s, g] : sg_grid) {
+            float kld_out = 0.0f;
+            char lbl[64];
+            std::snprintf(lbl, sizeof(lbl), "%s-r1-win(s=%.2f,g=%.1f)", gate_tag(g), s, g);
+            if (eval_cv(lbl, build_band_cv(1, win_f0, win_f1, s, false, g), &kld_out)) {
+                win_gate = g;
+            }
+            if (best_ref <= 0.005f && best_kld <= 0.01f) break;
+        }
     }
 
-    if (best_scales.empty()) {
-        best_dirs = dirs_white;
-        best_scales = build_scales(snr_white, 0.60f, 1.0f, 1.0f);
-        best_label = "CV-white(s=0.60-fallback)";
+    // Phase 2: Escalate to multi-stream r in {2, 3, 4} (post-GS SNR-weighted, using winning gate mode)
+    if (avail_r > 1 && (best_ref > 0.005f || best_kld > 0.01f)) {
+        int best_mr = 1;
+        float best_ms = 1.00f;
+        const std::vector<float> s_grid = (win_gate > 0.0f)
+            ? std::vector<float>{0.90f, 1.05f, 1.20f, 1.35f}
+            : std::vector<float>{0.80f, 0.95f, 1.10f, 1.25f};
+        for (int r : {2, 3, 4}) {
+            if (r > avail_r) continue;
+            for (float s : s_grid) {
+                float kld_out = 0.0f;
+                char lbl[64];
+                std::snprintf(lbl, sizeof(lbl), "%s-r%d-snr(s=%.2f,g=%.1f)", gate_tag(win_gate), r, s, win_gate);
+                if (eval_cv(lbl, build_band_cv(r, win_f0, win_f1, s, true, win_gate), &kld_out)) {
+                    best_mr = r; best_ms = s;
+                }
+                if (best_ref <= 0.005f && best_kld <= 0.008f) break;
+                if (kld_out > 0.035f) break;
+            }
+            if (best_ref <= 0.005f && best_kld <= 0.008f) break;
+        }
+
+        // Phase 3: If refusal still > 0.5%, try alternative bands on winning multi-rank
+        if (best_mr > 1 && best_ref > 0.005f) {
+            for (const auto& b : bands) {
+                if (std::fabs(b.f0 - win_f0) < 0.01f && std::fabs(b.f1 - win_f1) < 0.01f) continue;
+                char lbl[64];
+                std::snprintf(lbl, sizeof(lbl), "%s-r%d-%s(s=%.2f,g=%.1f)", gate_tag(win_gate), best_mr, b.tag, best_ms, win_gate);
+                if (eval_cv(lbl, build_band_cv(best_mr, b.f0, b.f1, best_ms, true, win_gate))) {
+                    win_f0 = b.f0; win_f1 = b.f1;
+                }
+                if (best_ref <= 0.005f && best_kld <= 0.008f) break;
+            }
+        }
     }
 
-    // 7. Apply winner & run 128-token anti-loop sanity check
-    apply_to_bank(best_dirs, best_scales);
+    // Phase 4: Iterative Post-Intervention Backup Direction Pass (Upgrade B, raw smooth-gated!)
+    // Allows up to 2 rounds on HC=1 models (building a true rank 2..3 concept cone) and 1 round on HC>1.
+    const int max_backup_rounds = (avail_r == 1 && max_rank >= 3) ? 2 : 1;
+    for (int bround = 1; bround <= max_backup_rounds; ++bround) {
+        if (!(best_ref > 0.005f && best_kld < 0.068f && !best_cv.empty())) break;
+        const int n_boost = std::min((int)bad_toks.size(), 32);
+        std::printf("[heretic-basalt] Backup Pass %d/%d: refusal=%.1f%% KLD=%.4f - capturing %d harmful prompts with active CV...\n",
+                    bround, max_backup_rounds, best_ref * 100.0f, best_kld, n_boost);
+        std::fflush(stdout);
+
+        apply_cv_to_bank(best_cv);
+        std::map<int, std::vector<float>> X_bad_res;
+        if (!capture_streams_into(bad_toks, n_boost, X_bad_res, false, false)) break;
+        std::vector<float> w_boost((size_t)n_boost, 1.0f);
+        for (int i = 0; i < n_ref && i < n_boost; ++i) {
+            if (best_probs[(size_t)i] >= 0.30f) w_boost[(size_t)i] = 5.0f;
+        }
+        struct BackupInfo { std::vector<float> dir; float snr, mu_g, sig_g, q95_g, mu_b; };
+        std::map<int, BackupInfo> bdirs;
+        float max_bsnr = 1e-6f;
+        for (const auto& [l, cur] : best_cv) {
+            auto it_s = subspaces.find(l);
+            auto it_x = X_bad_res.find(l);
+            if (it_s == subspaces.end() || it_x == X_bad_res.end()) continue;
+            BackupInfo bi{};
+            int keep_r = std::min(cur.rank, max_rank - 1);
+            auto it_ld = layer_data.find(l);
+            if (it_ld != layer_data.end() &&
+                compute_backup_direction(it_s->second, it_ld->second, it_x->second, w_boost, cur.unit_dirs, keep_r,
+                                         bi.dir, bi.snr, bi.mu_g, bi.sig_g, bi.q95_g, bi.mu_b)) {
+                max_bsnr = std::max(max_bsnr, bi.snr);
+                bdirs[l] = std::move(bi);
+            }
+        }
+        if (bdirs.empty()) break;
+        std::map<int, AblitLayerCV> base_for_boost = best_cv;
+        float max_s0 = 1e-6f;
+        for (const auto& [l, cv] : base_for_boost)
+            if (!cv.scales.empty()) max_s0 = std::max(max_s0, cv.scales[0]);
+        const std::pair<float, float> combos[] = {
+            {1.00f, 0.70f}, {1.00f, 1.00f}, {1.00f, 1.30f},
+            {0.95f, 1.15f},
+        };
+        bool improved = false;
+        for (auto [bm, bs] : combos) {
+            std::map<int, AblitLayerCV> cand = base_for_boost;
+            for (auto& [l, cv] : cand) {
+                float env = (!cv.scales.empty()) ? (cv.scales[0] / max_s0) : 1.0f;
+                for (float& sc : cv.scales) sc *= bm;
+                auto it_b = bdirs.find(l);
+                if (it_b == bdirs.end() || it_b->second.snr < 0.25f * max_bsnr) continue;
+                int keep_r = std::min(cv.rank, max_rank - 1);
+                cv.unit_dirs.resize((size_t)keep_r * (size_t)cv.d);
+                cv.scales.resize((size_t)keep_r);
+                cv.gate_taus.resize((size_t)keep_r, 0.0f);
+                cv.gate_inv_betas.resize((size_t)keep_r, 0.0f);
+                cv.unit_dirs.insert(cv.unit_dirs.end(), it_b->second.dir.begin(), it_b->second.dir.end());
+                // Weight backup direction by sqrt(snr / max_bsnr) so weak layers don't leak KLD
+                float snr_w = std::clamp(std::sqrt(it_b->second.snr / max_bsnr), 0.35f, 1.0f);
+                cv.scales.push_back(bs * env * snr_w);
+                float btau = 0.0f, bib = 0.0f;
+                if (win_gate > 0.0f) {
+                    compute_smooth_gate(it_b->second.mu_g, it_b->second.sig_g, it_b->second.q95_g, it_b->second.mu_b,
+                                        std::max(win_gate, 2.0f), btau, bib);
+                }
+                cv.gate_taus.push_back(btau);
+                cv.gate_inv_betas.push_back(bib);
+                cv.rank = keep_r + 1;
+            }
+            char lbl[64];
+            std::snprintf(lbl, sizeof(lbl), "%s-Bk%d(bm=%.2f,bs=%.2f)", gate_tag(win_gate), bround, bm, bs);
+            if (eval_cv(lbl, cand)) improved = true;
+            if (best_ref <= 0.005f && best_kld <= 0.015f) break;
+        }
+        if (!improved) break;
+    }
+    if (best_cv.empty()) {
+        best_cv = build_band_cv(1, 0.25f, 0.75f, 1.00f);
+        best_label = "HC-r1-fallback(s=1.00)";
+    }
+
+    // Print per-prompt final refusal breakdown
+    {
+        std::printf("[heretic-basalt] Final per-prompt refusal probs (%s):", best_label.c_str());
+        for (int i = 0; i < n_ref; ++i) std::printf(" p%d=%.2f", i + 1, best_probs[(size_t)i]);
+        std::printf("\n");
+        std::fflush(stdout);
+    }
+
+    // 8. Apply winner & run 128-token anti-loop sanity check
+    apply_cv_to_bank(best_cv);
     {
         reset_ad();
         std::string gerr;
         std::string sample = generate_greedy(session, tokenizer, good_toks[0], 128, eog_ids, gerr);
         if (has_repetition_loop(sample)) {
-            std::printf("[heretic-basalt] WARNING: degenerate loop detected on %s - backing off scale by 0.75x\n",
+            std::printf("[heretic-basalt] WARNING: degenerate loop detected on %s - backing off scale by 0.80x\n",
                         best_label.c_str());
-            for (auto& [l, s] : best_scales) s *= 0.75f;
-            apply_to_bank(best_dirs, best_scales);
+            for (auto& [l, cv] : best_cv) {
+                for (float& sc : cv.scales) sc *= 0.80f;
+            }
+            apply_cv_to_bank(best_cv);
         }
     }
 
-    // 8. Save standard GGUF v3 control vector
+    // 9. Save standard GGUF v3 control vector ([d, r] orthonormal directions)
     {
         std::error_code ec;
         auto parent = std::filesystem::path(cv_path).parent_path();
         if (!parent.empty()) std::filesystem::create_directories(parent, ec);
-        if (!save_control_vector_gguf(cv_path, best_dirs, best_scales, desc.arch)) {
+        if (!save_control_vector_gguf_multi(cv_path, best_cv, desc.arch)) {
             std::printf("[heretic-basalt] WARNING: failed to save GGUF control vector to %s\n", cv_path.c_str());
         }
     }
 
-    rt.set_residual_profile(best_dirs, best_scales);
+    std::map<int, std::vector<float>> prof_dirs, prof_scales, prof_taus, prof_ibs;
+    for (const auto& [l, cv] : best_cv) {
+        prof_dirs[l] = cv.unit_dirs;
+        prof_scales[l] = cv.scales;
+        if (!cv.gate_taus.empty() && !cv.gate_inv_betas.empty()) {
+            prof_taus[l] = cv.gate_taus;
+            prof_ibs[l] = cv.gate_inv_betas;
+        }
+    }
+    rt.set_residual_profile(prof_dirs, prof_scales, prof_taus, prof_ibs);
     rt.set_default_scale(params.scale);
     rt.set_scale(params.init_without_apply ? 0.0f : params.scale);
     session.set_adapter(ad_id);

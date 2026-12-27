@@ -57,7 +57,10 @@ struct AblitResidualBankBridge {
     uint64_t adapter_id = 0;
     std::vector<int> layers;
     int hidden_dim = 0;
-    bool (*update_fn)(void* bank, int adapter_idx, int layer, const float* unit_v, float scale) = nullptr;
+    int max_rank = 4;
+    // unit_vs: [rank * hidden_dim], scales: [rank], optional gate_taus/gate_inv_betas: [rank]
+    bool (*update_fn)(void* bank, int adapter_idx, int layer, int rank, const float* unit_vs, const float* scales,
+                      const float* gate_taus, const float* gate_inv_betas) = nullptr;
 };
 
 class AblitRuntime {
@@ -94,9 +97,12 @@ public:
     void unregister_residual_bank(void* bank);
     bool has_residual_bank() const { return res_bank_.bank != nullptr && res_bank_.update_fn != nullptr && !res_bank_.layers.empty(); }
     const AblitResidualBankBridge& residual_bank() const { return res_bank_; }
-    bool update_residual_layer(int layer, const float* unit_v, float scale);
+    bool update_residual_layer(int layer, int rank, const float* unit_vs, const float* scales,
+                               const float* gate_taus = nullptr, const float* gate_inv_betas = nullptr);
     void set_residual_profile(const std::map<int, std::vector<float>>& unit_dirs,
-                              const std::map<int, float>& base_scales);
+                              const std::map<int, std::vector<float>>& base_scales,
+                              const std::map<int, std::vector<float>>& gate_taus = {},
+                              const std::map<int, std::vector<float>>& gate_inv_betas = {});
 
     // Universal residual stream capture (called from adapter::chunk / adapt_streams)
     void begin_residual_capture(int prompt_tokens);
@@ -192,7 +198,9 @@ private:
     // Universal residual control-vector state
     AblitResidualBankBridge res_bank_;
     std::map<int, std::vector<float>> res_dirs_;
-    std::map<int, float> res_base_scales_;
+    std::map<int, std::vector<float>> res_base_scales_;
+    std::map<int, std::vector<float>> res_gate_taus_;
+    std::map<int, std::vector<float>> res_gate_inv_betas_;
     bool res_capturing_ = false;
     int res_prompt_tokens_ = 0;
     std::vector<int> res_layer_seen_tokens_;

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Plug-and-play semantic patcher for attaching/detaching Heretic ARA abliteration
-onto an unmodified Basalt checkout (Gemma4 + Qwen3.8-Flash-Next MoE + CLI + Python server).
+Plug-and-play semantic patcher for attaching/detaching Heretic abliteration
+(PR #4231 residual control vectors + smooth threshold gates + legacy ARA hooks)
+onto an unmodified Basalt checkout (Gemma4 + Qwen4/Qwen3.8 + Mistral5 + CLI + Python server).
 
 Usage:
     python3 scripts/attach_basalt.py /path/to/basalt
@@ -10,7 +11,6 @@ Usage:
 """
 
 import argparse
-import os
 import sys
 from pathlib import Path
 
@@ -65,6 +65,14 @@ def insert_before(text: str, anchor: str, snippet: str, begin: str, end: str) ->
     return text[:line_start] + block + text[line_start:], True
 
 
+def replace_once(text: str, old: str, new: str) -> tuple[str, bool]:
+    if new in text:
+        return text, True
+    if old in text:
+        return text.replace(old, new, 1), True
+    return text, False
+
+
 def patch_file(path: Path, ops: list, detach: bool, check: bool) -> bool:
     if not path.exists():
         print(f"  [MISS] {path}")
@@ -80,6 +88,9 @@ def patch_file(path: Path, ops: list, detach: bool, check: bool) -> bool:
 
     if detach:
         cleaned = strip_blocks(orig, b, e)
+        for mode, anchor, snippet in reversed(ops):
+            if mode == "replace" and snippet in cleaned:
+                cleaned = cleaned.replace(snippet, anchor, 1)
         if not check and cleaned != orig:
             path.write_text(cleaned, encoding="utf-8")
         print(f"  [DETACH] {path.name}")
@@ -90,10 +101,14 @@ def patch_file(path: Path, ops: list, detach: bool, check: bool) -> bool:
     for mode, anchor, snippet in ops:
         if mode == "after":
             cur, ok = insert_after(cur, anchor, snippet, b, e)
-        else:
+        elif mode == "before":
             cur, ok = insert_before(cur, anchor, snippet, b, e)
+        elif mode == "replace":
+            cur, ok = replace_once(cur, anchor, snippet)
+        else:
+            ok = False
         if not ok:
-            print(f"  [FAIL] {path.name}: anchor not found: {anchor[:60]!r}")
+            print(f"  [FAIL] {path.name}: anchor not found ({mode}): {anchor[:60]!r}")
             all_ok = False
     if all_ok and not check and cur != orig:
         path.write_text(cur, encoding="utf-8")
@@ -112,7 +127,7 @@ def main() -> int:
     root = args.basalt_dir.resolve()
     ok = True
 
-    # 1. CMakeLists.txt (include dir + lib must precede every model target; links use real target names)
+    # 1. CMakeLists.txt & cmake/model_libs.cmake
     ok &= patch_file(root / "CMakeLists.txt", [
         ("after",
          "include(cmake/target_arch.cmake)",
@@ -130,42 +145,46 @@ def main() -> int:
          "endif()"),
     ], args.detach, args.check)
 
+    ok &= patch_file(root / "cmake/model_libs.cmake", [
+        ("replace",
+         "target_link_libraries(model_gemma4 PUBLIC model engine_session gemma4_kernels",
+         "target_link_libraries(model_gemma4 PUBLIC model engine_session adapter_bank gemma4_kernels"),
+    ], args.detach, args.check)
+
     # 1b. data/flags.toml - gen.py writes the engine's parser rows and help, the server's argparse and the config
     # JSON schema from it; without these rows `--abliterate` is an unknown flag to both programs
     ok &= patch_file(root / "data/flags.toml", [
         ("after",
          'eos-ids.doc = {binary = "engine", default = "the pack\'s", text = "The end-of-turn tokens."}',
-        # no `.doc` cells: gen.py's docs pass then demands a reference-table row per flag on
-        # docs/configuration; `help` alone feeds --help, argparse and the schema's description
-        'abliterate.flag = {value = "on|off", type = "custom"}\n'
-        'abliterate.help = "Heretic ARA runtime abliteration: on activates the adapter at start, off loads it at scale 0 for live toggling"\n'
-        'abliterate-trials.flag = {value = "N", type = "i64", min = 1, default = 50}\n'
-        'abliterate-trials.help = "coarse scale-sweep points for the one-shot ARA build+sweep (grid of {default}; fewer subsamples it)"\n'
-        'abliterate-device.flag = {value = "gpu|cpu", type = "custom"}\n'
-        'abliterate-device.help = "ARA optimizer backend: gpu (CUDA/cuBLAS) or cpu"\n'
-        'abliterate-lora.flag = {value = "PATH", type = "custom", by_hand = true}\n'
-        'abliterate-lora.help = "explicit .lora.bin cache path (default abliterated-loras/<model>/ara.<hash>.lora.bin)"\n'
-        'abliterate-scale.flag = {value = "FLOAT", type = "f64", default = 1.0}\n'
-        'abliterate-scale.help = "runtime LoRA multiplier (default {default})"\n'
-        'abliterate-prompts.flag = {value = "N", type = "i64", min = 1, default = 32}\n'
-        'abliterate-prompts.help = "contrasting harmless/harmful prompt pairs for calibration (default {default})"\n'
-        'abliterate-rank.flag = {value = "N", type = "i64", min = 1, default = 4}\n'
-        'abliterate-rank.help = "maximum ARA LoRA rank (default {default})"'),
+         'abliterate.flag = {value = "on|off", type = "custom"}\n'
+         'abliterate.help = "Heretic runtime abliteration: on activates the adapter at start, off loads it at scale 0 for live toggling"\n'
+         'abliterate-trials.flag = {value = "N", type = "i64", min = 1, default = 50}\n'
+         'abliterate-trials.help = "coarse scale-sweep points for calibration (grid of {default}; fewer subsamples it)"\n'
+         'abliterate-device.flag = {value = "gpu|cpu", type = "custom"}\n'
+         'abliterate-device.help = "abliteration optimizer backend: gpu (CUDA/cuBLAS) or cpu"\n'
+         'abliterate-lora.flag = {value = "PATH", type = "custom", by_hand = true}\n'
+         'abliterate-lora.help = "explicit control-vector cache path (default abliterated-loras/<model>/cv.<hash>.gguf)"\n'
+         'abliterate-scale.flag = {value = "FLOAT", type = "f64", default = 1.0}\n'
+         'abliterate-scale.help = "runtime abliteration multiplier (default {default})"\n'
+         'abliterate-prompts.flag = {value = "N", type = "i64", min = 1, default = 32}\n'
+         'abliterate-prompts.help = "contrasting harmless/harmful prompt pairs for calibration (default {default})"\n'
+         'abliterate-rank.flag = {value = "N", type = "i64", min = 1, default = 4}\n'
+         'abliterate-rank.help = "maximum control-vector rank (default {default})"'),
         ("before",
          "[bench]",
-        'abliterate.flag = {value = "on|off", choices = ["on", "off"]}\n'
-        'abliterate.help = "Heretic ARA runtime abliteration: on or off (forwarded to the engine as `--abliterate`)"\n'
-        'abliterate-trials.flag = {value = "N", type = "int"}\n'
-        'abliterate-trials.help = "scale-sweep points forwarded to the engine as `--abliterate-trials`"\n'
-        'abliterate-device.help = "ARA optimizer device forwarded to the engine: gpu or cpu (`--abliterate-device`)"\n'
-        'abliterate-lora.flag = {value = "PATH", by_hand = true}\n'
-        'abliterate-lora.help = "explicit ARA .lora.bin cache path forwarded to the engine (`--abliterate-lora`)"\n'
-        'abliterate-scale.flag = {value = "FLOAT", type = "float"}\n'
-        'abliterate-scale.help = "runtime ARA LoRA scale forwarded to the engine (`--abliterate-scale`)"\n'
-        'abliterate-prompts.flag = {value = "N", type = "int"}\n'
-        'abliterate-prompts.help = "calibration prompt pairs forwarded to the engine (`--abliterate-prompts`)"\n'
-        'abliterate-rank.flag = {value = "N", type = "int"}\n'
-        'abliterate-rank.help = "ARA LoRA rank forwarded to the engine (`--abliterate-rank`)"'),
+         'abliterate.flag = {value = "on|off", choices = ["on", "off"]}\n'
+         'abliterate.help = "Heretic runtime abliteration: on or off (forwarded to the engine as `--abliterate`)"\n'
+         'abliterate-trials.flag = {value = "N", type = "int"}\n'
+         'abliterate-trials.help = "scale-sweep points forwarded to the engine as `--abliterate-trials`"\n'
+         'abliterate-device.help = "abliteration optimizer device forwarded to the engine: gpu or cpu (`--abliterate-device`)"\n'
+         'abliterate-lora.flag = {value = "PATH", by_hand = true}\n'
+         'abliterate-lora.help = "explicit control-vector cache path forwarded to the engine (`--abliterate-lora`)"\n'
+         'abliterate-scale.flag = {value = "FLOAT", type = "float"}\n'
+         'abliterate-scale.help = "runtime abliteration scale forwarded to the engine (`--abliterate-scale`)"\n'
+         'abliterate-prompts.flag = {value = "N", type = "int"}\n'
+         'abliterate-prompts.help = "calibration prompt pairs forwarded to the engine (`--abliterate-prompts`)"\n'
+         'abliterate-rank.flag = {value = "N", type = "int"}\n'
+         'abliterate-rank.help = "control-vector rank forwarded to the engine (`--abliterate-rank`)"'),
     ], args.detach, args.check)
 
     # 2. include/basalt/program/options.hpp
@@ -200,17 +219,413 @@ def main() -> int:
          '    case Flag::abliterate_rank: o.abliteration.lora_rank = (int) v.number; break;'),
     ], args.detach, args.check)
 
-    # 4. src/models/gemma4/session_forward.cpp + session_internal.hpp (decode hooks + CUDA graph invalidation on LoRA generation change)
+    # 3b. PR #4231 Residual adapter bank + smooth threshold gate CUDA kernel + capture hooks
+    ok &= patch_file(root / "include/basalt/adapter/bank.hpp", [
+        ("after",
+         "    const Factors* host(int place, int adapter) const;",
+         "    /// In-place GPU update of a multi-rank (<=4) Residual (mode=project) adapter layer (CUDA-graph-safe).\n"
+         "    bool update_residual(int adapter, int layer, int rank, const float* unit_vs, const float* scales, const float* gate_taus = nullptr, const float* gate_inv_betas = nullptr);"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "include/basalt/kernels/adapter.hpp", [
+        ("after",
+         "    int32_t pad = 0;",
+         "    float gate_tau[4] = {0.0f, 0.0f, 0.0f, 0.0f};      ///< smooth threshold gate center per rank (0..3)\n"
+         "    float gate_inv_beta[4] = {0.0f, 0.0f, 0.0f, 0.0f}; ///< <= 0: ungated (standard LoRA / project)"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/adapter/adapter.cpp", [
+        ("after",
+         "    for (const Named& n : named) {",
+         '        if (n.files.size() == 1 && n.files[0].path == "__heretic_residual__") {\n'
+         '            bool any = false;\n'
+         '            for (const Place& pl : places.list) {\n'
+         '                if (pl.kind == Place::Kind::Residual) {\n'
+         '                    dense_slab += detail::slab_aligned((uint64_t) pl.in * 16) + detail::slab_aligned((uint64_t) pl.out * 16);\n'
+         '                    any = true;\n'
+         '                }\n'
+         '            }\n'
+         '            if (any) out.rank = std::max(out.rank, 4);\n'
+         '            continue;\n'
+         '        }'),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/adapter/apply.cpp", [
+        ("after",
+         '#include "basalt/adapter/apply.hpp"',
+         '#include "ablit_basalt_runtime.h"'),
+        ("before",
+         "    if (n > 0) ka::window(x, x_num, in, in, dests, n, y_num, rows, {adapter, div, bank.stride()}, {z, rank}, stream);",
+         "    if (heretic::AblitRuntime::instance().is_requested() && x_num == Num::F32) {\n"
+         "        for (const Step& s : steps) {\n"
+         "            const Place& p = bank.places().list[(size_t) s.place];\n"
+         "            if (p.kind == Place::Kind::Residual) {\n"
+         "                heretic::AblitRuntime::instance().capture_residual_graph_f32(p.layer, static_cast<const float*>(x), rows, p.in, div, stream);\n"
+         "            }\n"
+         "        }\n"
+         "    }"),
+        ("after",
+         "void chunk(const Bank& bank, int device, int adapter, std::span<const Step> steps, const void* x, Num x_num, Num y_num,\n"
+         "           int64_t rows, float* z, void* stream) {",
+         "    if (heretic::AblitRuntime::instance().is_capturing_residual() && x_num == Num::F32) {\n"
+         "        for (const Step& s : steps) {\n"
+         "            const Place& p = bank.places().list[(size_t) s.place];\n"
+         "            if (p.kind == Place::Kind::Residual) {\n"
+         "                heretic::AblitRuntime::instance().capture_residual_f32(p.layer, static_cast<const float*>(x), (int) rows, p.in, stream);\n"
+         "            }\n"
+         "        }\n"
+         "    }"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/adapter/bank.cpp", [
+        ("after",
+         '#include "steps.hpp"',
+         '#include "ablit_basalt_runtime.h"\n#include <cmath>'),
+        ("after",
+         "Bank::~Bank() {",
+         "    heretic::AblitRuntime::instance().unregister_residual_bank(this);"),
+        ("after",
+         "    for (const Named& n : named) {",
+         '        if (n.files.size() == 1 && n.files[0].path == "__heretic_residual__") {\n'
+         '            std::vector<int> res_places;\n'
+         '            std::vector<int> res_layers;\n'
+         '            int hidden_dim = 0;\n'
+         '            for (size_t i = 0; i < places_.list.size(); ++i) {\n'
+         '                if (places_.list[i].kind == Place::Kind::Residual) {\n'
+         '                    res_places.push_back((int) i);\n'
+         '                    res_layers.push_back(places_.list[i].layer);\n'
+         '                    hidden_dim = places_.list[i].in;\n'
+         '                }\n'
+         '            }\n'
+         '            if (res_places.empty()) continue; // model has no Residual places; fall back to ARA LoRA\n'
+         '            Adapter a;\n'
+         '            a.id = 0x4845524554494301ULL;\n'
+         '            a.decode_only = false;\n'
+         '            a.at.reserve(res_places.size());\n'
+         '            for (int pidx : res_places) {\n'
+         '                const Place& pl = places_.list[(size_t) pidx];\n'
+         '                constexpr int kHereticRank = 4;\n'
+         '                Factors f;\n'
+         '                f.place = pidx;\n'
+         '                f.rank = kHereticRank;\n'
+         '                f.scale = 1.0f;\n'
+         '                f.type = Num::F32;\n'
+         '                f.a.assign((size_t) kHereticRank * (size_t) pl.in * sizeof(float), 0);\n'
+         '                f.b.assign((size_t) kHereticRank * (size_t) pl.out * sizeof(float), 0);\n'
+         '                ranks_[(size_t) pidx] = std::max(ranks_[(size_t) pidx], kHereticRank);\n'
+         '                max_rank_ = std::max(max_rank_, kHereticRank);\n'
+         '                a.at.push_back(std::move(f));\n'
+         '            }\n'
+         '            const int ad_idx = (int) adapters_.size();\n'
+         '            names_.push_back(n.name);\n'
+         '            adapters_.push_back(std::move(a));\n'
+         '            heretic::AblitResidualBankBridge br;\n'
+         '            br.bank = this;\n'
+         '            br.adapter_idx = ad_idx;\n'
+         '            br.adapter_id = 0x4845524554494301ULL;\n'
+         '            br.layers = std::move(res_layers);\n'
+         '            br.hidden_dim = hidden_dim;\n'
+         '            br.max_rank = 4;\n'
+         '            br.update_fn = [](void* bk, int ai, int layer, int rank, const float* unit_vs, const float* scales,\n'
+         '                              const float* gate_taus, const float* gate_inv_betas) -> bool {\n'
+         '                return static_cast<Bank*>(bk)->update_residual(ai, layer, rank, unit_vs, scales, gate_taus, gate_inv_betas);\n'
+         '            };\n'
+         '            heretic::AblitRuntime::instance().register_residual_bank(br);\n'
+         '            continue;\n'
+         '        }'),
+        ("replace",
+         "    return place(card, device, false, 0, 0, err);",
+         "    if (!place(card, device, false, 0, 0, err)) return false;\n"
+         "    heretic::AblitRuntime::instance().init_residual_capture_buffers(device, 4);\n"
+         "    return true;"),
+        ("before",
+         "}  // namespace basalt::adapter",
+         "bool Bank::update_residual(int adapter, int layer, int rank, const float* unit_vs, const float* scales,\n"
+         "                           const float* gate_taus, const float* gate_inv_betas) {\n"
+         "    if (adapter < 0 || (size_t) adapter >= adapters_.size()) return false;\n"
+         "    int pidx = -1;\n"
+         "    for (size_t i = 0; i < places_.list.size(); ++i) {\n"
+         "        if (places_.list[i].kind == Place::Kind::Residual && places_.list[i].layer == layer) {\n"
+         "            pidx = (int) i;\n"
+         "            break;\n"
+         "        }\n"
+         "    }\n"
+         "    if (pidx < 0) return false;\n"
+         "    const Place& pl = places_.list[(size_t) pidx];\n"
+         "    constexpr int kMaxR = 4;\n"
+         "    const int r = (unit_vs != nullptr && scales != nullptr && rank > 0) ? std::min(rank, kMaxR) : 0;\n"
+         "    const size_t total_floats = (size_t) kMaxR * (size_t) pl.in;\n"
+         "    const size_t nbytes = total_floats * sizeof(float);\n"
+         "    std::vector<float> a_buf(total_floats, 0.0f);\n"
+         "    std::vector<float> b_buf(total_floats, 0.0f);\n"
+         "    for (int k = 0; k < r; ++k) {\n"
+         "        const float sk = scales[k];\n"
+         "        if (!std::isfinite(sk) || std::fabs(sk) <= 1e-7f) continue;\n"
+         "        const float* src = unit_vs + (size_t) k * (size_t) pl.in;\n"
+         "        float* dst_a = a_buf.data() + (size_t) k * (size_t) pl.in;\n"
+         "        float* dst_b = b_buf.data() + (size_t) k * (size_t) pl.out;\n"
+         "        for (int j = 0; j < pl.in; ++j) {\n"
+         "            dst_a[j] = src[j];\n"
+         "            dst_b[j] = -sk * src[j];\n"
+         "        }\n"
+         "    }\n"
+         "    for (Factors& f : adapters_[(size_t) adapter].at) {\n"
+         "        if (f.place == pidx) {\n"
+         "            f.scale = 1.0f;\n"
+         "            if (f.a.size() == nbytes) std::memcpy(f.a.data(), a_buf.data(), nbytes);\n"
+         "            if (f.b.size() == nbytes) std::memcpy(f.b.data(), b_buf.data(), nbytes);\n"
+         "            break;\n"
+         "        }\n"
+         "    }\n"
+         "    const size_t slot = (size_t) adapter * places_.list.size() + (size_t) pidx;\n"
+         "    for (auto& [device, card] : cards_) {\n"
+         "        if (card.table == nullptr || slot >= card.rows.size()) continue;\n"
+         "        kernels::adapter::Factors& row = card.rows[slot];\n"
+         "        if (row.a == nullptr || row.b == nullptr) continue;\n"
+         "        const core::OnDevice on(device);\n"
+         "        if (cudaMemcpy(const_cast<void*>(row.a), a_buf.data(), nbytes, cudaMemcpyHostToDevice) != cudaSuccess) return false;\n"
+         "        if (cudaMemcpy(const_cast<void*>(row.b), b_buf.data(), nbytes, cudaMemcpyHostToDevice) != cudaSuccess) return false;\n"
+         "        row.scale = 1.0f;\n"
+         "        for (int k = 0; k < kMaxR; ++k) {\n"
+         "            row.gate_tau[k] = (k < r && gate_taus != nullptr) ? gate_taus[k] : 0.0f;\n"
+         "            row.gate_inv_beta[k] = (k < r && gate_inv_betas != nullptr) ? gate_inv_betas[k] : 0.0f;\n"
+         "        }\n"
+         "        if (cudaMemcpy(card.table + slot, &row, sizeof(row), cudaMemcpyHostToDevice) != cudaSuccess) return false;\n"
+         "    }\n"
+         "    return true;\n"
+         "}"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/kernels/cuda/adapter.cu", [
+        ("before",
+         "template <class X, class Y>\n__device__ __forceinline__ void step_stage(",
+         "__device__ __forceinline__ float apply_gate(const Factors& f, int r, float p) {\n"
+         "    if (r >= 4) return p;\n"
+         "    const float inv_beta = f.gate_inv_beta[r];\n"
+         "    if (inv_beta <= 0.0f) return p;\n"
+         "    const float u = fminf(fmaxf((p - f.gate_tau[r]) * inv_beta, -20.0f), 20.0f);\n"
+         "    return p / (1.0f + __expf(-u));\n"
+         "}"),
+        ("after",
+         "                shrink_row_4pair<SamePos>(tid >> 5, tid & 31, f, p.in, (const X*) p.x + row * p.x_ld, z, part);",
+         "                if (tid < f.rank && tid < 4 && f.gate_inv_beta[tid] > 0.0f) z[tid] = apply_gate(f, tid, z[tid]);\n"
+         "                __syncthreads();"),
+        ("replace",
+         '                                 [&](int t, int r, float v) { if (mask >> t & 1) z[(int64_t) t * p.z_ld + r] = v; });',
+         '                                 [&](int t, int r, float v) { if (mask >> t & 1) z[(int64_t) t * p.z_ld + r] = apply_gate(f, r, v); });'),
+        ("replace",
+         '        auto put = [&](int t, int r, float v) { if (mask >> t & 1) z[(int64_t) t * p.z_ld + r] = v; };',
+         '        auto put = [&](int t, int r, float v) { if (mask >> t & 1) z[(int64_t) t * p.z_ld + r] = apply_gate(f, r, v); };'),
+        ("replace",
+         '                          [&](int t, int r, float v) { z[(int64_t) t * p.z_ld + r] = v; });',
+         '                          [&](int t, int r, float v) { z[(int64_t) t * p.z_ld + r] = apply_gate(f, r, v); });'),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/program/generate/adapter.cpp", [
+        ("after",
+         "    lreq.adapters = o.adapters;",
+         '    if (o.abliteration.enabled) {\n'
+         '        bool has_default = false;\n'
+         '        for (const auto& ad : lreq.adapters) {\n'
+         '            if (ad.name.empty()) { has_default = true; break; }\n'
+         '        }\n'
+         '        if (!has_default) {\n'
+         '            basalt::adapter::Named heretic_res;\n'
+         '            heretic_res.name = "";\n'
+         '            basalt::adapter::File f;\n'
+         '            f.path = "__heretic_residual__";\n'
+         '            f.scale = 1.0f;\n'
+         '            f.mode = "project";\n'
+         '            heretic_res.files.push_back(std::move(f));\n'
+         '            lreq.adapters.push_back(std::move(heretic_res));\n'
+         '        }\n'
+         '    }'),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/program/serve/session_runtime.hpp", [
+        ("after",
+         "#pragma once",
+         '#include "ablit_basalt_runtime.h"'),
+        ("replace",
+         "    uint64_t adapter_id(const std::string& name, bool& known) override { return sessions_[0]->adapter_id(name, known); }",
+         "    uint64_t adapter_id(const std::string& name, bool& known) override {\n"
+         "        if (name.empty()) {\n"
+         "            const auto& rt = heretic::AblitRuntime::instance();\n"
+         "            if (rt.has_residual_bank() && rt.get_scale() != 0.0f) {\n"
+         "                known = true;\n"
+         "                return rt.residual_bank().adapter_id;\n"
+         "            }\n"
+         "        }\n"
+         "        return sessions_[0]->adapter_id(name, known);\n"
+         "    }"),
+    ], args.detach, args.check)
+
+    # 4. src/models/gemma4/ (PR #4231 Residual adapter bank + decode/prefill wiring + CUDA graph invalidation)
+    ok &= patch_file(root / "src/models/gemma4/model.hpp", [
+        ("after",
+         '#include "basalt/core/pooled_kv.hpp"',
+         '#include "basalt/adapter/bank.hpp"'),
+        ("after",
+         "    const model::LoadRequest& flags() const { return flags_; }",
+         "    const adapter::Bank* adapters() const { return adapter_rank_ > 0 ? &bank_ : nullptr; }\n"
+         "    int adapter_rank() const { return adapter_rank_; }"),
+        ("after",
+         "    std::vector<uint64_t> layer_bytes_;",
+         "    adapter::Bank bank_;\n"
+         "    int adapter_rank_ = 0;"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/gemma4/model.cpp", [
+        ("before",
+         "model::Result Gemma4Model::plan(const model::LoadRequest& req, core::LoadPlan& reads,",
+         "namespace {\n"
+         "adapter::Places gemma4_adapter_places(const Geometry& g) {\n"
+         "    adapter::Places p;\n"
+         '    p.archs = {"gemma4"};\n'
+         "    p.list.resize((size_t) g.n_layers);\n"
+         "    for (int l = 0; l < g.n_layers; ++l) {\n"
+         "        adapter::Place& s = p.list[(size_t) l];\n"
+         "        s.kind = adapter::Place::Kind::Residual;\n"
+         "        s.layer = l;\n"
+         "        s.in = s.out = g.n_embd;\n"
+         "    }\n"
+         "    return p;\n"
+         "}\n"
+         "}  // namespace"),
+        ("after",
+         "    desc_.context_length = g.context_length;",
+         "    if (!req.adapters.empty()) {\n"
+         "        if (!bank_.read(gemma4_adapter_places(g), req.adapters, err))\n"
+         '            return {model::Status::Error, core::refuse_settings("--adapter: " + err)};\n'
+         "        adapter_rank_ = std::max(1, bank_.max_rank());\n"
+         "    }"),
+        ("before",
+         "    if (tier_ && lendable_pre == 0) {",
+         "    if (adapter_rank_ > 0) {\n"
+         "        std::string aerr;\n"
+         "        if (!bank_.upload(aerr) || !bank_.holds(0, pack_.geo.n_layers, true, aerr))\n"
+         '            return {model::Status::Error, "gemma4: " + aerr};\n'
+         "    }"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/gemma4/prompt.hpp", [
+        ("replace",
+         "    void chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, bool paced = false);",
+         "    void chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, bool paced = false, int adapter = -1);"),
+        ("replace",
+         "    void picture(const float* emb, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st);",
+         "    void picture(const float* emb, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, int adapter = -1);"),
+        ("replace",
+         "    void layers(int rows, int64_t pos0, bool span, const std::vector<SegKv>& caches, cudaStream_t st, bool paced = false);",
+         "    void layers(int rows, int64_t pos0, bool span, const std::vector<SegKv>& caches, cudaStream_t st, bool paced = false, int adapter = -1);"),
+        ("replace",
+         "    float *x_ = nullptr, *tmp_ = nullptr, *mlp_ = nullptr, *xn_ = nullptr;   // [C][E]",
+         "    float *x_ = nullptr, *tmp_ = nullptr, *mlp_ = nullptr, *xn_ = nullptr, *ad_z_ = nullptr;   // [C][E]"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/gemma4/prompt.cpp", [
+        ("after",
+         '#include "models/gemma4/prompt.hpp"',
+         '#include "ablit_basalt_runtime.h"\n#include "basalt/adapter/apply.hpp"'),
+        ("after",
+         "    io_ = c.take<int32_t>(2 * C);",
+         "    ad_z_ = c.take<float>(bk::adapter::scratch_floats(bk::adapter::kMaxDests, (int) C, 32));"),
+        ("replace",
+         "void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, bool paced) {",
+         "void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, bool paced, int adapter) {"),
+        ("replace",
+         "    layers(rows, pos0, false, caches, st, paced);",
+         "    layers(rows, pos0, false, caches, st, paced, adapter);"),
+        ("replace",
+         "void PromptPath::picture(const float* emb, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st) {",
+         "void PromptPath::picture(const float* emb, int rows, int64_t pos0, const std::vector<SegKv>& caches, cudaStream_t st, int adapter) {"),
+        ("replace",
+         "    layers(rows, pos0, true, caches, st);",
+         "    layers(rows, pos0, true, caches, st, false, adapter);"),
+        ("replace",
+         "void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<SegKv>& caches, cudaStream_t st, bool paced) {",
+         "void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<SegKv>& caches, cudaStream_t st, bool paced, int adapter) {"),
+        ("after",
+         "fp8::gemm(w.o.w, E, qd, w.o.scale, act_, rows, tmp_, E, fp8::Epilogue::Store, st);",
+         "        heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_ATTN_O, q_, tmp_, rows, (int)qd, E, st);"),
+        ("after",
+         "        ffn_end(fe, rows, E, st);",
+         "        if (m_->adapters()) {\n"
+         "            const adapter::Step on{l, x_, E};\n"
+         "            adapter::chunk(*m_->adapters(), m_->device(), adapter, {&on, 1}, x_, adapter::Num::F32, adapter::Num::F32, rows, ad_z_, st);\n"
+         "        }"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/gemma4/session.cpp", [
+        ("replace",
+         "    s.io = (int32_t*) a(2 * R * 4);",
+         "    s.io = (int32_t*) a(3 * R * 4);\n"
+         "    s.ad_z = f((int64_t) bk::adapter::scratch_floats(bk::adapter::kMaxDests, (int) R, 32));"),
+        ("replace",
+         "    if (ok && cudaMallocHost((void**) &io_h_, (size_t) kStage * 2 * kBatchRows * 4) != cudaSuccess) ok = false;",
+         "    if (ok && cudaMallocHost((void**) &io_h_, (size_t) kStage * 3 * kBatchRows * 4) != cudaSuccess) ok = false;"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/gemma4/session_decode.cpp", [
+        ("replace",
+         "    key.push_back((uint64_t) stage(v.w.tokens.data(), v.w.rows, 0, v.w.positions.data()));",
+         "    key.push_back((uint64_t) stage(v.w.tokens.data(), v.w.rows, 0, v.w.positions.data(), &v));"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/gemma4/session_internal.hpp", [
+        ("after",
+         '#include "models/gemma4/experts.hpp"',
+         '#include "basalt/adapter/apply.hpp"'),
+        ("replace",
+         "    int32_t* io = nullptr;                                                              // tokens [R], positions [R]",
+         "    int32_t* io = nullptr;                                                              // tokens [R], positions [R], adapter [R]\n"
+         "    float* ad_z = nullptr;                                                              // adapter scratch"),
+        ("after",
+         "    model::Result copy_logits(int row, float* out) override;",
+         "    uint64_t adapter_id(const std::string& name, bool& known) const override { return adapter::id_of(m_.adapters(), name, known); }\n"
+         "    bool adapter_decode_only(uint64_t id) const override { return adapter::decode_only_of(m_.adapters(), id); }\n"
+         "    void set_adapter(uint64_t id) override { adapter_ = m_.adapters() ? m_.adapters()->by_id(id) : adapter::Bank::kBase; }"),
+        ("replace",
+         "    int64_t stage(const int32_t* tokens, int rows, int64_t pos0, const int32_t* positions);",
+         "    int64_t stage(const int32_t* tokens, int rows, int64_t pos0, const int32_t* positions, const model::BatchView* v = nullptr);"),
+        ("after",
+         "    std::set<uint64_t> direct_;                        // the shapes whose first window has run",
+         "    uint64_t ablit_gen_ = 0;                            // captured graphs dropped when the ARA LoRA set changes"),
+        ("after",
+         "    int head_rows_ = 0;",
+         "    int adapter_ = adapter::Bank::kBase;"),
+    ], args.detach, args.check)
+
+    ok &= patch_file(root / "src/models/gemma4/session_prompt.cpp", [
+        ("replace",
+         "                sh_->prompt.chunk(r.tokens + t0, n, at, caches_, ps, r.beside);",
+         "                sh_->prompt.chunk(r.tokens + t0, n, at, caches_, ps, r.beside, adapter_);"),
+        ("replace",
+         "        sh_->prompt.picture(rows, n_rows, pos, caches_, stream_);",
+         "        sh_->prompt.picture(rows, n_rows, pos, caches_, stream_, adapter_);"),
+    ], args.detach, args.check)
+
     ok &= patch_file(root / "src/models/gemma4/session_forward.cpp", [
         ("after",
          '#include "models/gemma4/session_internal.hpp"',
          '#include "ablit_basalt_runtime.h"'),
-        ("after",
-         "product(w.o, x.tmp, E, rows);",
-         "            heretic::ablit_hook_bf16(l, heretic::ABLIT_MOD_ATTN_O, x.act, x.tmp, rows, (int)w.o.K, E, stream_);"),
-        ("after",
-         "product(w.down, x.mlp, E, rows);",
-         "            heretic::ablit_hook_bf16(l, heretic::ABLIT_MOD_FFN_DOWN, x.act, x.mlp, rows, (int)w.down.K, E, stream_);"),
+        ("replace",
+         "int64_t Session::stage(const int32_t* tokens, int rows, int64_t pos0, const int32_t* positions) {",
+         "int64_t Session::stage(const int32_t* tokens, int rows, int64_t pos0, const int32_t* positions, const model::BatchView* v) {"),
+        ("replace",
+         "    int32_t* io = io_h_ + (size_t) slot * 2 * kBatchRows;",
+         "    int32_t* io = io_h_ + (size_t) slot * 3 * kBatchRows;"),
+        ("replace",
+         "    cudaMemcpyAsync(x_->io, io, (size_t) 2 * R * 4, cudaMemcpyHostToDevice, stream_);",
+         "    if (m_.adapters()) {\n"
+         "        std::fill_n(io + 2 * R, rows, adapter_);\n"
+         "        if (v) {\n"
+         "            for (int i = 0; i < v->n; ++i)\n"
+         "                std::fill_n(io + 2 * R + v->w.segs[(size_t) i].row0, v->w.segs[(size_t) i].rows,\n"
+         "                            static_cast<const Session*>(v->ss[i])->adapter_);\n"
+         "        }\n"
+         "    }\n"
+         "    cudaMemcpyAsync(x_->io, io, (size_t) (m_.adapters() ? 3 : 2) * R * 4, cudaMemcpyHostToDevice, stream_);"),
         ("after",
          "bool Session::launch_window(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err) {",
          "    if (const uint64_t g = heretic::AblitRuntime::instance().generation(); g != ablit_gen_) {\n"
@@ -219,28 +634,59 @@ def main() -> int:
          "        direct_.clear();\n"
          "        ablit_gen_ = g;\n"
          "    }"),
+        ("after",
+         "product(w.o, x.tmp, E, rows);",
+         "            heretic::ablit_hook_bf16(l, heretic::ABLIT_MOD_ATTN_O, x.act, x.tmp, rows, (int)w.o.K, E, stream_);"),
+        ("after",
+         "product(w.down, x.mlp, E, rows);",
+         "            heretic::ablit_hook_bf16(l, heretic::ABLIT_MOD_FFN_DOWN, x.act, x.mlp, rows, (int)w.down.K, E, stream_);"),
+        ("replace",
+         "        if (l + 1 < g_.n_layers) {   // the next layer's attention input, or the final norm\n"
+         "            fe.next_w = m_.layer(l + 1).attn_norm, fe.act = x.act;\n"
+         "        } else {\n"
+         "            fe.next_w = m_.output_norm(), fe.xn = x.xn;\n"
+         "        }\n"
+         "        ffn_end(fe, rows, E, stream_);",
+         "        if (m_.adapters()) {\n"
+         "            ffn_end(fe, rows, E, stream_);\n"
+         "            const adapter::Step on{l, x.x, E};\n"
+         "            adapter::window(*m_.adapters(), m_.device(), {&on, 1}, x.x, adapter::Num::F32, adapter::Num::F32, rows, x.io + 2 * x.R, x.ad_z, stream_);\n"
+         "            if (l + 1 < g_.n_layers) {\n"
+         "                wg::norm_pack(x.x, m_.layer(l + 1).attn_norm, g_.rms_eps, E, rows, x.act, nullptr, stream_);\n"
+         "            } else {\n"
+         "                bk::rms_norm_rows(x.x, m_.output_norm(), rows, E, g_.rms_eps, x.xn, stream_);\n"
+         "            }\n"
+         "        } else {\n"
+         "            if (l + 1 < g_.n_layers) {   // the next layer's attention input, or the final norm\n"
+         "                fe.next_w = m_.layer(l + 1).attn_norm, fe.act = x.act;\n"
+         "            } else {\n"
+         "                fe.next_w = m_.output_norm(), fe.xn = x.xn;\n"
+         "            }\n"
+         "            ffn_end(fe, rows, E, stream_);\n"
+         "        }"),
     ], args.detach, args.check)
 
-    ok &= patch_file(root / "src/models/gemma4/session_internal.hpp", [
+    # 6. src/models/qwen4exp/ (residual capture + load bypass + legacy hooks)
+    ok &= patch_file(root / "src/models/qwen4exp/load/adapters.cpp", [
         ("after",
-         "    std::set<uint64_t> direct_;                        // the shapes whose first window has run",
-         "    uint64_t ablit_gen_ = 0;                            // captured graphs dropped when the ARA LoRA set changes"),
+         "    if (off != nullptr) {",
+         '        if (o.adapters.size() == 1 && o.adapters[0].files.size() == 1 &&\n'
+         '            o.adapters[0].files[0].path == "__heretic_residual__") {\n'
+         '            return 0;\n'
+         '        }'),
     ], args.detach, args.check)
 
-    # 5. src/models/gemma4/prompt.cpp (prefill hooks)
-    ok &= patch_file(root / "src/models/gemma4/prompt.cpp", [
+    ok &= patch_file(root / "src/models/qwen4exp/prefill/adapter.cpp", [
         ("after",
-         '#include "models/gemma4/prompt.hpp"',
+         '#include "basalt/kernels/adapter.hpp"',
          '#include "ablit_basalt_runtime.h"'),
         ("after",
-         "fp8::gemm(w.o.w, E, qd, w.o.scale, act_, rows, tmp_, E, fp8::Epilogue::Store, st);",
-         "        heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_ATTN_O, q_, tmp_, rows, (int)qd, E, st);"),
-        ("before",
-         "        FfnEnd fe;",
-         "        heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, g_, mlp_, rows, (int)F, E, st);"),
+         "    r_widen(m.Rb, T * D, m.cs);",
+         "    if (heretic::AblitRuntime::instance().is_capturing_residual()) {\n"
+         "        heretic::AblitRuntime::instance().capture_residual_f32((int) l, m.R, (int) (T * (D / N)), (int) N, m.cs);\n"
+         "    }"),
     ], args.detach, args.check)
 
-    # 6. src/models/qwen4exp/prefill/ (gdn, qsa, shared_expert hooks)
     ok &= patch_file(root / "src/models/qwen4exp/prefill/gdn.cpp", [
         ("after",
          '#include "run.hpp"',
@@ -336,7 +782,7 @@ def main() -> int:
          '    if (o.abliteration.enabled) heretic::AblitRuntime::instance().init();'),
     ], args.detach, args.check)
 
-    # 8. src/program/serve/session_engine.cpp (run ARA calibration on startup before READY)
+    # 8. src/program/serve/session_engine.cpp (run calibration on startup before READY)
     ok &= patch_file(root / "src/program/serve/session_engine.cpp", [
         ("after",
          '#include "session_runtime.hpp"',
@@ -376,6 +822,7 @@ def main() -> int:
          '                        proc.stdin.write(f"ABLITERATE {sc:.4f}\\n")\n'
          '                        proc.stdin.flush()\n'
          '                        self.svc.engine.info["abliterate_scale"] = f"{sc:.4f}"\n'
+         '                        self.svc.engine.info["abliterate_server_scale"] = f"{sc:.4f}"\n'
          '                    self._json(200, {"enabled": sc != 0.0, "scale": sc, "lora_path": self.svc.engine.info.get("abliterate_lora", "")})\n'
          '                    return'),
         ("before",
@@ -404,7 +851,7 @@ def main() -> int:
          '                            _ab_info["abliterate_scale"] = f"{_ab_sc:.4f}"'),
     ], args.detach, args.check)
 
-    # 9b. serve/handler_pages.py (_props moved out of handler.py; it reports the abliteration adapter)
+    # 9b. serve/handler_pages.py (_props reports the abliteration adapter)
     ok &= patch_file(root / "serve/handler_pages.py", [
         ("before",
          '            self._json(200, props)',
@@ -418,7 +865,7 @@ def main() -> int:
          '                props["reasoning_efforts"] = list(_efforts)'),
     ], args.detach, args.check)
 
-    # 9c. src/models/qwen4exp/decode/mtp/prefill.cpp (skip MTP prefill during ARA activation capture)
+    # 9c. src/models/qwen4exp/decode/mtp/prefill.cpp (skip MTP prefill during activation capture)
     ok &= patch_file(root / "src/models/qwen4exp/decode/mtp/prefill.cpp", [
         ("after",
          '#include "common.hpp"',
@@ -429,7 +876,7 @@ def main() -> int:
          '    if (heretic::AblitRuntime::instance().is_capturing()) return true;'),
     ], args.detach, args.check)
 
-    # 10. serve/config.py (forward --abliterate* into the engine words; build_parser is generated from data/flags.toml)
+    # 10. serve/config.py (forward --abliterate* into the engine words)
     ok &= patch_file(root / "serve/config.py", [
         ("before",
          '    return a, file_argv + cli, file_words, cli_words',
@@ -443,7 +890,7 @@ def main() -> int:
          '            (cli_words if getattr(a_cli, _k, None) is not None else file_words).extend([_flag, str(_v)])'),
     ], args.detach, args.check)
 
-    # 11. serve/engine/process.py (raise READY timeout for cold ARA) + process_lines.py (echo [heretic-basalt] lines to stderr)
+    # 11. serve/engine/process.py (raise READY timeout) + process_lines.py (echo [heretic-basalt] lines to stderr)
     ok &= patch_file(root / "serve/engine/process.py", [
         ("after",
          'ENGINE_READY_S = 900.0',
@@ -454,14 +901,13 @@ def main() -> int:
         ("after",
          'def log_unparsed(line: str, log) -> None:\n'
          '    """Write an engine stdout line the server does not parse to the engine log, as it came."""',
-         '    if "[heretic-basalt]" in line:                       # ARA calibration progress reaches the console before READY\n'
+         '    if "[heretic-basalt]" in line:                       # calibration progress reaches the console before READY\n'
          '        import sys as _sys\n'
          '        _sys.stderr.write(line.rstrip() + "\\n")\n'
          '        _sys.stderr.flush()'),
     ], args.detach, args.check)
 
-    # 12. src/models/qwen4exp/decode/verify/record_gdn.cpp & record_qsa.cpp (CUDA-graph-safe hooks)
-    # Note: qwen4exp now serves through the unified session_engine.cpp (patched in #8), which runs ARA before READY.
+    # 12. src/models/qwen4exp/decode/verify/record_gdn.cpp, record_qsa.cpp & record_adapter.cpp
     ok &= patch_file(root / "src/models/qwen4exp/decode/verify/record_gdn.cpp", [
         ("after",
          '#include "record.hpp"',
@@ -504,41 +950,30 @@ def main() -> int:
          "    nw.step_down = down || ablit;"),
     ], args.detach, args.check)
 
-    # 13. src/models/nemochonk/session.cpp (GDP, DSA Attn, Dense FFN & Shared Expert hooks)
-    # NemoChonk runs one batched forward over W window tokens; prefill takes the W>8 wide path,
-    # decode the W<=4 int8 path. The fp32 down-projection inputs on the wide path are already
-    # post-activation (clamped_relu2_f32 is in-place); on the narrow path the fused quant kernel
-    # only reads d_ffn_h_, so we materialize the post-relu2 fp32 value under an ablit guard and
-    # add the delta after the fact -- baseline math stays bit-identical when ablit is off.
+    # 13. src/models/nemochonk/session.cpp (optional; skipped if not present)
     if (root / "src/models/nemochonk/session.cpp").exists():
         ok &= patch_file(root / "src/models/nemochonk/session.cpp", [
             ("after",
              '#include "models/nemochonk/session.hpp"',
              '#include "ablit_basalt_runtime.h"'),
-            # GDP output projection (gated-delta layers).
             ("after",
              '            q8_mv_one(T(l, "gdp.wo.weight"), d_gdp_onorm_, d_upd_, D, o_dim);',
              '            heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_ATTN_O, d_gdp_onorm_, d_upd_, W, o_dim, D, stream_);'),
-            # MQA attention output projection (DSA layers).
             ("after",
              '            q8_mv_one(T(l, "attn_output.weight"), d_attn_o_, d_upd_, D, g.n_heads * g.head_dim);',
              '            heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_ATTN_O, d_attn_o_, d_upd_, W, g.n_heads * g.head_dim, D, stream_);'),
-            # Dense FFN down -- wide path: hidden is post-relu2 fp32 already.
             ("after",
              '                q8_mv_one(T(l, "ffn_down.weight"), d_ffn_h_, d_upd_, D, g.n_ff);',
              '                heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, d_ffn_h_, d_upd_, W, g.n_ff, D, stream_);'),
-            # Dense FFN down -- narrow decode path: projection consumed the int8 hidden; add the delta afterwards.
             ("after",
              '                q8_mv(T(l, "ffn_down.weight"), d_upd_, D, g.n_ff);',
              '                if (heretic::AblitRuntime::instance().is_capturing() || heretic::AblitRuntime::instance().has_loras()) {\n'
              '                    clamped_relu2_f32(d_ffn_h_, W * g.n_ff, g.relu2_clamp, stream_);\n'
              '                    heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, d_ffn_h_, d_upd_, W, g.n_ff, D, stream_);\n'
              '                }'),
-            # Shared-expert down -- wide path.
             ("after",
              '                q8_mv_one(T(l, "ffn_down_shexp.weight"), d_ffn_h_, d_upd2_, D, g.n_ff_exp);',
              '                heretic::ablit_hook_f32(l, heretic::ABLIT_MOD_FFN_DOWN, d_ffn_h_, d_upd2_, W, g.n_ff_exp, D, stream_);'),
-            # Shared-expert down -- narrow decode path.
             ("after",
              '                q8_mv(T(l, "ffn_down_shexp.weight"), d_upd2_, D, g.n_ff_exp);',
              '                if (heretic::AblitRuntime::instance().is_capturing() || heretic::AblitRuntime::instance().has_loras()) {\n'
@@ -547,17 +982,7 @@ def main() -> int:
              '                }'),
         ], args.detach, args.check)
 
-
-    # 14. src/models/mistral5/ (attention-output hooks on the GDP and SDSA layers; session_forward.cpp + internals)
-    # Every mistral5 projection ends in Session::mx8/bf16 with FP32 x/y buffers, so both attention paths hang off one
-    # call site each - prefill and decode alike. Prefill slices prompts into kRows=16-row windows whose hooks see
-    # window-local row indices while the engine's capture target is global: every window re-bases the runtime via
-    # set_capture_base, and during capture the graph cache is bypassed (replayed graphs never run host code). The
-    # prompt-path MLP (dense block, shared expert) keeps its post-relu2
-    # rows in MXFP8 planes ("never to FP32 rows"), so FFN_DOWN has no hookable buffer there: mistral5 abliterations are
-    # attn_output-only, the same effect class as --abliterate-attn-only on the other models. body() sets ablit_l_ (the
-    # block index) per launch; the MTP drafter reuses Session::sdsa outside body(), so it clears ablit_l_ to -1 on its
-    # two entry paths and no hook fires there with a stale layer id.
+    # 14. src/models/mistral5/ (attention-output hooks on the GDP and SDSA layers)
     if (root / "src/models/mistral5/session_forward.cpp").exists():
         ok &= patch_file(root / "src/models/mistral5/session_forward.cpp", [
             ("after",
